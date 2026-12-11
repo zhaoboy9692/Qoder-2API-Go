@@ -401,3 +401,115 @@ func TestExtractCatalogAgainstCapturedRealDump(t *testing.T) {
 	}
 
 }
+
+// enterpriseRaw is a model/list response shaped like the one observed on
+// 2026-12-11 for a Teams account in an organization: the system scenes, plus
+// an organization scene that mixes names of its own with names the system
+// scenes already use.
+func enterpriseRaw(systemNames ...string) map[string]interface{} {
+	chat := make([]interface{}, 0, len(systemNames))
+	for _, name := range systemNames {
+		chat = append(chat, map[string]interface{}{
+			"key": "sys-" + name, "display_name": name, "enable": true, "source": "system",
+		})
+	}
+	return map[string]interface{}{
+		"chat": chat,
+		"byok_enterprise": []interface{}{
+			map[string]interface{}{"key": "mode-ultra", "display_name": "旗舰（Ultra）", "enable": true, "source": "organization", "is_vl": true},
+			map[string]interface{}{"key": "mode-qwen4", "display_name": "Qwen4-Max", "enable": true, "source": "organization", "is_vl": true},
+			map[string]interface{}{"key": "mode-off", "display_name": "已停用的模式", "enable": false, "source": "organization"},
+			map[string]interface{}{"key": "", "display_name": "没有 key", "enable": true, "source": "organization"},
+		},
+	}
+}
+
+// An organization entry whose name is free is listed as-is; one that collides
+// with a system model is listed under the prefix, and the system entry keeps
+// its own name and key.
+func TestExtractCatalogMergesEnterpriseScene(t *testing.T) {
+	cat := ExtractCatalog(enterpriseRaw("Qwen4-Max", "GLM-5.4"))
+	if cat == nil {
+		t.Fatal("expected non-nil catalog")
+	}
+	want := map[string]string{
+		"Qwen4-Max":    "sys-Qwen4-Max",
+		"GLM-5.4":      "sys-GLM-5.4",
+		"旗舰（Ultra）":    "mode-ultra",
+		"企业/Qwen4-Max": "mode-qwen4",
+	}
+	for name, key := range want {
+		if got := cat.GetKey(name); got != key {
+			t.Errorf("GetKey(%q) = %q, want %q", name, got, key)
+		}
+	}
+	for _, name := range []string{"企业/GLM-5.4", "已停用的模式", "没有 key", "企业/旗舰（Ultra）"} {
+		if got := cat.GetKey(name); got != "" {
+			t.Errorf("GetKey(%q) = %q, want it absent", name, got)
+		}
+	}
+	if !cat.VisionModels["旗舰（Ultra）"] || !cat.VisionModels["企业/Qwen4-Max"] {
+		t.Error("organization entries should keep their is_vl flag")
+	}
+}
+
+// The point of the feature: once the system model is retired upstream, the
+// organization entry takes over the bare name, so existing callers keep
+// working without any client-side change.
+func TestExtractCatalogEnterpriseTakesOverRetiredSystemModel(t *testing.T) {
+	cat := ExtractCatalog(enterpriseRaw("GLM-5.4"))
+	if got := cat.GetKey("Qwen4-Max"); got != "mode-qwen4" {
+		t.Errorf("GetKey(\"Qwen4-Max\") = %q, want the organization key mode-qwen4", got)
+	}
+	if _, prefixed := cat.ModelMap["企业/Qwen4-Max"]; prefixed {
+		t.Error("the prefixed name should not exist when the bare name is free")
+	}
+}
+
+// A request must echo the entry's source. System models keep answering
+// "system" exactly as before the catalog distinguished sources, including when
+// no caps entry exists at all.
+func TestModelSource(t *testing.T) {
+	cat := ExtractCatalog(enterpriseRaw("Qwen4-Max"))
+	cases := []struct{ key, want string }{
+		{"sys-Qwen4-Max", "system"},
+		{"mode-qwen4", "organization"},
+		{"mode-ultra", "organization"},
+		{"not-in-catalog", "system"},
+	}
+	for _, tc := range cases {
+		if got := cat.ModelSource(tc.key); got != tc.want {
+			t.Errorf("ModelSource(%q) = %q, want %q", tc.key, got, tc.want)
+		}
+	}
+	if got := DefaultCatalog().ModelSource("qmodel_latest"); got != "system" {
+		t.Errorf("fallback catalog ModelSource = %q, want system", got)
+	}
+}
+
+// An account without an organization scene, or with an empty one, must resolve
+// exactly as before.
+func TestExtractCatalogWithoutEnterpriseScene(t *testing.T) {
+	before := ExtractCatalog(enterpriseRaw("Qwen4-Max"))
+	delete(before.ModelMap, "企业/Qwen4-Max")
+	plain := enterpriseRaw("Qwen4-Max")
+	delete(plain, "byok_enterprise")
+	after := ExtractCatalog(plain)
+	if len(after.ModelMap) != 1 || after.GetKey("Qwen4-Max") != "sys-Qwen4-Max" {
+		t.Errorf("catalog without an organization scene changed: %v", after.ModelMap)
+	}
+	empty := enterpriseRaw("Qwen4-Max")
+	empty["byok_enterprise"] = []interface{}{}
+	if cat := ExtractCatalog(empty); len(cat.ModelMap) != 1 {
+		t.Errorf("an empty organization scene added models: %v", cat.ModelMap)
+	}
+}
+
+// The organization scene alone is not a usable catalog: an account whose
+// system scenes are missing must still fall back, as before.
+func TestExtractCatalogEnterpriseSceneAloneIsNotUsable(t *testing.T) {
+	raw := enterpriseRaw()
+	if cat := ExtractCatalog(raw); cat != nil {
+		t.Errorf("expected nil catalog when only the organization scene has entries, got %v", cat.ModelMap)
+	}
+}

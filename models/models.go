@@ -78,6 +78,24 @@ const DefaultScene = "chat"
 // key present in several scenes keeps the chat entry's metadata.
 var CatalogScenes = []string{DefaultScene, "app"}
 
+// EnterpriseScene is the scene holding the models an organization configures for
+// its members (the client's "企业专属" tab). It is merged separately from
+// CatalogScenes because its entries carry a different source and must not
+// displace, or be displaced by, the system models of the same display name.
+const EnterpriseScene = "byok_enterprise"
+
+// EnterpriseSource is the source the gateway reports for organization models.
+// A request must send it back: with the hard-coded "system" the gateway does
+// not route to the organization model but silently answers with a default one
+// at zero credits (observed 2026-12-11 against DeepSeek-V4-Pro: "system"
+// answered "Alibaba Group", "organization" answered "DeepSeek").
+const EnterpriseSource = "organization"
+
+// EnterprisePrefix marks the catalog name of an organization model whose
+// display name collides with a system model, so both stay addressable. It is
+// deliberately not one of route.go's region prefixes.
+const EnterprisePrefix = "企业/"
+
 // DefaultMaxOutputTokens is the completion-token cap the official client falls
 // back to whenever a catalog entry carries no usable max_output_tokens. It
 // mirrors the client's LS() coercion, which returns 32000 for any value that is
@@ -109,6 +127,10 @@ type ModelCaps struct {
 	// MaxOutputTokens is the default completion cap, already normalized to
 	// DefaultMaxOutputTokens when the catalog value was absent or unusable.
 	MaxOutputTokens int
+	// Source is the value the request must echo back for the gateway to route
+	// to this model: "system" for catalog models, "organization" for the
+	// organization scene. Empty means system.
+	Source string
 }
 
 // reasoningCapability resolves a catalog entry's thinking capability with the
@@ -199,6 +221,16 @@ func (c *ModelCatalog) ReasoningDefault(qoderKey string) bool {
 	return true
 }
 
+// ModelSource returns the source the request must send for a qoder key. It is
+// "system" unless the key comes from the organization scene, which is also what
+// callers sent before the catalog distinguished sources.
+func (c *ModelCatalog) ModelSource(qoderKey string) string {
+	if caps, ok := c.Caps[qoderKey]; ok && caps.Source != "" {
+		return caps.Source
+	}
+	return "system"
+}
+
 // DefaultCatalog returns the built-in fallback catalog.
 func DefaultCatalog() *ModelCatalog {
 	modelMap := make(map[string]string, len(DefaultModelMap))
@@ -239,11 +271,59 @@ func ExtractCatalog(raw map[string]interface{}) *ModelCatalog {
 	if len(modelMap) == 0 {
 		return nil
 	}
+	// The organization scene only adds: it can neither replace a system model
+	// nor make an otherwise empty catalog usable, so an account without one
+	// resolves exactly as before.
+	if orgList, ok := raw[EnterpriseScene].([]interface{}); ok {
+		mergeEnterpriseEntries(orgList, modelMap, vision, caps)
+	}
 	return &ModelCatalog{
 		ModelMap:     modelMap,
 		VisionModels: vision,
 		Caps:         caps,
 		DefaultName:  nameForKey(modelMap, PreferredDefaultKey),
+	}
+}
+
+// mergeEnterpriseEntries folds the organization scene into the accumulated
+// tables. An entry whose display name is free is listed as-is (旗舰（Ultra）);
+// one that collides with a system model is listed under EnterprisePrefix
+// (企业/Qwen4-Max), because both are distinct upstream models a caller may
+// want — notably once the system one is retired.
+func mergeEnterpriseEntries(sceneList []interface{}, modelMap map[string]string, vision map[string]bool, caps map[string]*ModelCaps) {
+	for _, item := range sceneList {
+		m, ok := item.(map[string]interface{})
+		if !ok {
+			continue
+		}
+		enableVal, hasEnable := m["enable"]
+		if hasEnable && !enableFlag(enableVal) {
+			continue
+		}
+		key, _ := m["key"].(string)
+		name, _ := m["display_name"].(string)
+		if key == "" || name == "" || key == "auto" {
+			continue
+		}
+		if _, seen := modelMap[name]; seen {
+			name = EnterprisePrefix + name
+		}
+		if _, seen := modelMap[name]; seen {
+			continue
+		}
+		modelMap[name] = key
+		if isVL, ok := m["is_vl"].(bool); ok && isVL {
+			vision[name] = true
+		}
+		maxOut, ok := positiveInt(m["max_output_tokens"])
+		if !ok {
+			maxOut = DefaultMaxOutputTokens
+		}
+		caps[key] = &ModelCaps{
+			IsReasoning:     reasoningCapability(m),
+			MaxOutputTokens: maxOut,
+			Source:          EnterpriseSource,
+		}
 	}
 }
 

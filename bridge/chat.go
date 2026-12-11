@@ -170,6 +170,10 @@ func (b *OpenAiBridge) HandleChat(ctx context.Context, w http.ResponseWriter, re
 	body.Stream = true
 	body.AliyunUserType = identity.UserType
 	body.ModelConfig.Key = qoderModel
+	// The gateway routes by key only within the source it is given: an
+	// organization model requested as "system" is not rejected but silently
+	// answered by a default model, so the catalog's source must be echoed.
+	body.ModelConfig.Source = catalog.ModelSource(qoderModel)
 	body.ChatContext.Extra.ModelConfig.Key = qoderModel
 
 	// Verbatim parameter policy (params.go): client values are forwarded

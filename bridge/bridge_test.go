@@ -2289,3 +2289,75 @@ func TestCheckinFailsWhenBearerUnavailable(t *testing.T) {
 		t.Errorf("error = %v, want it to name the bearer step", err)
 	}
 }
+
+// An organization model ("企业专属") is routed by the gateway only when the
+// request echoes its source. Requested as "system", the live gateway does not
+// reject the key: it silently answers with a default model at zero credits
+// (observed 2026-12-11), so a wrong source here would look like success.
+func TestHandleChatEchoesModelSource(t *testing.T) {
+	gw := &fakeGateway{chatLines: []string{
+		sseFrame(t, map[string]interface{}{"choices": []interface{}{map[string]interface{}{"delta": map[string]interface{}{"content": "hi"}}}}),
+		sseFrame(t, map[string]interface{}{"choices": []interface{}{}, "usage": map[string]interface{}{"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2, "credits": 0.1}}),
+		"data: [DONE]",
+	}}
+	mux := http.NewServeMux()
+	mux.HandleFunc("/algo/api/v3/user/jobToken", func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprintf(w, `{"name":"tester","id":"uid1","refreshToken":"rt","securityOauthToken":"sot","expireTime":%d}`, time.Now().Add(6*time.Hour).UnixMilli())
+	})
+	mux.HandleFunc("/algo/api/v2/model/list", func(w http.ResponseWriter, r *http.Request) {
+		io.WriteString(w, `{"chat":[{"key":"qmodel_latest","display_name":"Fake-Model","enable":true}],`+
+			`"byok_enterprise":[{"key":"mode-ultra","display_name":"旗舰（Ultra）","enable":true},{"key":"mode-fake","display_name":"Fake-Model","enable":true}]}`)
+	})
+	mux.HandleFunc("/algo/api/v2/service/pro/sse/agent_chat_generation", func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		gw.mu.Lock()
+		gw.chatBody = body
+		gw.chatHeaders = r.Header.Clone()
+		gw.mu.Unlock()
+		w.Header().Set("Content-Type", "text/event-stream")
+		flusher := w.(http.Flusher)
+		for _, l := range gw.chatLines {
+			fmt.Fprintf(w, "%s\n\n", l)
+			flusher.Flush()
+		}
+	})
+	srv := httptest.NewServer(mux)
+	t.Cleanup(srv.Close)
+	b := NewOpenAiBridge("pt-test", &auth.RegionConfig{Name: "test", AuthBase: srv.URL, ChatBase: srv.URL})
+
+	for _, tc := range []struct{ model, wantKey, wantSource string }{
+		{"Fake-Model", "qmodel_latest", "system"},
+		{"旗舰（Ultra）", "mode-ultra", "organization"},
+		{"企业/Fake-Model", "mode-fake", "organization"},
+	} {
+		w := httptest.NewRecorder()
+		err := b.HandleChat(context.Background(), w, map[string]interface{}{
+			"model":    tc.model,
+			"stream":   false,
+			"messages": []interface{}{map[string]interface{}{"role": "user", "content": "q"}},
+		}, nil)
+		if err != nil {
+			t.Fatalf("HandleChat(%q): %v", tc.model, err)
+		}
+		if got := gw.lastChatHeaders().Get("x-model-source"); got != tc.wantSource {
+			t.Errorf("%s: x-model-source = %q, want %q", tc.model, got, tc.wantSource)
+		}
+		plain, derr := auth.Decode(string(gw.lastChatBody()))
+		if derr != nil {
+			t.Fatalf("decode upstream body: %v", derr)
+		}
+		var sent struct {
+			ModelConfig struct {
+				Key    string `json:"key"`
+				Source string `json:"source"`
+			} `json:"model_config"`
+		}
+		if jerr := json.Unmarshal(plain, &sent); jerr != nil {
+			t.Fatalf("parse upstream body: %v", jerr)
+		}
+		if sent.ModelConfig.Key != tc.wantKey || sent.ModelConfig.Source != tc.wantSource {
+			t.Errorf("%s: upstream model_config = {key:%q source:%q}, want {key:%q source:%q}",
+				tc.model, sent.ModelConfig.Key, sent.ModelConfig.Source, tc.wantKey, tc.wantSource)
+		}
+	}
+}
