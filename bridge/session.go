@@ -517,10 +517,17 @@ func (b *OpenAiBridge) GetCatalog(ctx context.Context) *models.ModelCatalog {
 		b.catalogMu.Unlock()
 	}()
 
+	// Catalog refresh populates a shared cache across all callers, so a single
+	// client disconnecting mid-fetch (context.Canceled, observed in production
+	// on 2026-12-12 16:17:18 across all 9 accounts) must not abort the fetch
+	// and poison the cache with the stale built-in fallback for 10 minutes.
+	fetchCtx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+
 	var fetched *models.ModelCatalog
-	err := b.EnsureFreshSession(ctx)
+	err := b.EnsureFreshSession(fetchCtx)
 	if err == nil {
-		raw, err := auth.FetchModelCatalog(ctx, b.currentSess(), b.Region)
+		raw, err := auth.FetchModelCatalog(fetchCtx, b.currentSess(), b.Region)
 		if err == nil {
 			fetched = models.ExtractCatalog(raw)
 			if fetched != nil {
@@ -535,16 +542,29 @@ func (b *OpenAiBridge) GetCatalog(ctx context.Context) *models.ModelCatalog {
 		log.Printf("[models] WARN ensure_fresh_session failed (%v); using fallback", err)
 	}
 
-	cat := fetched
-	if cat == nil {
-		cat = models.DefaultCatalog()
-	}
 	b.catalogMu.Lock()
-	b.catalog = cat
-	// Timestamp AFTER the fetch: stamping the pre-fetch `now` would bill the
-	// fetch duration to every waiter's TTL check and keep the cache trusted
-	// for longer than catalogTTL after it was actually produced.
-	b.catalogTs = float64(time.Now().Unix())
+	nowAfter := float64(time.Now().Unix())
+	const fallbackRetryWindow = 15.0 // retry failed fetches after 15s instead of pinning fallback for 10m
+	var cat *models.ModelCatalog
+	switch {
+	case fetched != nil:
+		cat = fetched
+		b.catalog = cat
+		// Timestamp AFTER the fetch: stamping the pre-fetch `now` would bill the
+		// fetch duration to every waiter's TTL check and keep the cache trusted
+		// for longer than catalogTTL after it was actually produced.
+		b.catalogTs = nowAfter
+	case b.catalog != nil:
+		// Stale-while-error: keep the last known dynamic catalog (which includes
+		// newer system models and byok_enterprise entries) instead of clobbering
+		// it with the outdated built-in DefaultCatalog.
+		cat = b.catalog
+		b.catalogTs = nowAfter - catalogTTL + fallbackRetryWindow
+	default:
+		cat = models.DefaultCatalog()
+		b.catalog = cat
+		b.catalogTs = nowAfter - catalogTTL + fallbackRetryWindow
+	}
 	b.catalogMu.Unlock()
 	return cat
 }

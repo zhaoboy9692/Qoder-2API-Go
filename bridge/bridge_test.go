@@ -2388,3 +2388,51 @@ func TestHandleChatEchoesModelSource(t *testing.T) {
 		}
 	}
 }
+
+// Regression for 2026-12-12 16:17:18 production incident:
+//  1. A caller whose request context is already canceled must NOT cause
+//     GetCatalog to fail with context.Canceled and poison the 10m cache with
+//     DefaultCatalog().
+//  2. If a subsequent TTL refresh hits a transient upstream 500, GetCatalog
+//     must keep the previously loaded dynamic catalog (stale-while-error)
+//     rather than overwriting enterprise/newer models with DefaultCatalog().
+func TestGetCatalogPreservesDynamicCacheOnCanceledCallerAndTransientFailure(t *testing.T) {
+	var failCatalog atomic.Bool
+	mux := http.NewServeMux()
+	mux.HandleFunc("/algo/api/v3/user/jobToken", func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprintf(w, `{"name":"tester","id":"uid1","refreshToken":"rt","securityOauthToken":"sot","expireTime":%d}`, time.Now().Add(6*time.Hour).UnixMilli())
+	})
+	mux.HandleFunc("/algo/api/v2/model/list", func(w http.ResponseWriter, r *http.Request) {
+		if failCatalog.Load() {
+			w.WriteHeader(http.StatusInternalServerError)
+			io.WriteString(w, `{"message":"gateway blip"}`)
+			return
+		}
+		io.WriteString(w, `{"chat":[{"key":"qmodel_latest","display_name":"Qwen4-Max","enable":true}],`+
+			`"byok_enterprise":[{"key":"mode-ultra","display_name":"旗舰（Ultra）","enable":true,"source":"organization"}]}`)
+	})
+	srv := httptest.NewServer(mux)
+	t.Cleanup(srv.Close)
+	b := NewOpenAiBridge("pt-test", &auth.RegionConfig{Name: "test", AuthBase: srv.URL, ChatBase: srv.URL})
+
+	// 1) Cold fetch triggered by an already-canceled request context still loads
+	// the dynamic catalog instead of poisoning the cache with DefaultCatalog.
+	canceledCtx, cancel := context.WithCancel(context.Background())
+	cancel()
+	cat := b.GetCatalog(canceledCtx)
+	if cat.GetKey("旗舰（Ultra）") != "mode-ultra" || cat.GetKey("Qwen4-Max") != "qmodel_latest" {
+		t.Fatalf("cold fetch under canceled caller lost dynamic models: %v", cat.Keys())
+	}
+
+	// 2) Expire TTL and simulate an upstream 500: the last good dynamic catalog
+	// must survive instead of degrading to DefaultCatalog.
+	failCatalog.Store(true)
+	b.catalogMu.Lock()
+	b.catalogTs -= catalogTTL + 10
+	b.catalogMu.Unlock()
+
+	cat2 := b.GetCatalog(context.Background())
+	if cat2.GetKey("旗舰（Ultra）") != "mode-ultra" || cat2.GetKey("Qwen4-Max") != "qmodel_latest" {
+		t.Fatalf("transient refresh failure overwrote dynamic catalog with fallback: %v", cat2.Keys())
+	}
+}
