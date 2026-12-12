@@ -443,10 +443,16 @@ func TestExtractCatalogMergesEnterpriseScene(t *testing.T) {
 			t.Errorf("GetKey(%q) = %q, want %q", name, got, key)
 		}
 	}
-	for _, name := range []string{"企业/GLM-5.4", "已停用的模式", "没有 key", "企业/旗舰（Ultra）"} {
+	for _, name := range []string{"企业/GLM-5.4", "已停用的模式", "没有 key"} {
 		if got := cat.GetKey(name); got != "" {
 			t.Errorf("GetKey(%q) = %q, want it absent", name, got)
 		}
+	}
+	if _, duplicated := cat.ModelMap["企业/旗舰（Ultra）"]; duplicated {
+		t.Error("non-colliding organization entry must not be listed twice in ModelMap")
+	}
+	if got := cat.GetKey("企业/旗舰（Ultra）"); got != "mode-ultra" {
+		t.Errorf("GetKey(\"企业/旗舰（Ultra）\") = %q, want alias mode-ultra", got)
 	}
 	if !cat.VisionModels["旗舰（Ultra）"] || !cat.VisionModels["企业/Qwen4-Max"] {
 		t.Error("organization entries should keep their is_vl flag")
@@ -455,14 +461,22 @@ func TestExtractCatalogMergesEnterpriseScene(t *testing.T) {
 
 // The point of the feature: once the system model is retired upstream, the
 // organization entry takes over the bare name, so existing callers keep
-// working without any client-side change.
+// working without any client-side change — AND callers that already pinned
+// "企业/Qwen4-Max" in downstream routers (new-api) keep resolving instead of
+// breaking with HTTP 400 on retirement day.
 func TestExtractCatalogEnterpriseTakesOverRetiredSystemModel(t *testing.T) {
 	cat := ExtractCatalog(enterpriseRaw("GLM-5.4"))
 	if got := cat.GetKey("Qwen4-Max"); got != "mode-qwen4" {
 		t.Errorf("GetKey(\"Qwen4-Max\") = %q, want the organization key mode-qwen4", got)
 	}
 	if _, prefixed := cat.ModelMap["企业/Qwen4-Max"]; prefixed {
-		t.Error("the prefixed name should not exist when the bare name is free")
+		t.Error("the prefixed name should not be listed in ModelMap when the bare name is free")
+	}
+	if got := cat.GetKey("企业/Qwen4-Max"); got != "mode-qwen4" {
+		t.Errorf("GetKey(\"企业/Qwen4-Max\") = %q, want alias mode-qwen4 to survive retirement", got)
+	}
+	if !cat.VisionModels["Qwen4-Max"] || !cat.VisionModels["企业/Qwen4-Max"] {
+		t.Error("both bare and prefixed alias should preserve is_vl after takeover")
 	}
 }
 
@@ -505,11 +519,25 @@ func TestExtractCatalogWithoutEnterpriseScene(t *testing.T) {
 	}
 }
 
-// The organization scene alone is not a usable catalog: an account whose
-// system scenes are missing must still fall back, as before.
-func TestExtractCatalogEnterpriseSceneAloneIsNotUsable(t *testing.T) {
-	raw := enterpriseRaw()
-	if cat := ExtractCatalog(raw); cat != nil {
-		t.Errorf("expected nil catalog when only the organization scene has entries, got %v", cat.ModelMap)
+// When an organization disables or retires ALL non-enterprise (chat/app) models
+// so members can only use byok_enterprise, the catalog must remain usable and
+// serve purely from the organization entries instead of returning nil and
+// falling back to retired built-in system keys.
+func TestExtractCatalogEnterpriseSceneTakesOverWhenSystemScenesEmpty(t *testing.T) {
+	cat := ExtractCatalog(enterpriseRaw())
+	if cat == nil {
+		t.Fatal("expected usable catalog when only byok_enterprise has enabled models")
+	}
+	if got := cat.GetKey("Qwen4-Max"); got != "mode-qwen4" {
+		t.Errorf("GetKey(\"Qwen4-Max\") = %q, want mode-qwen4", got)
+	}
+	if got := cat.GetKey("企业/Qwen4-Max"); got != "mode-qwen4" {
+		t.Errorf("GetKey(\"企业/Qwen4-Max\") = %q, want mode-qwen4", got)
+	}
+	if got := cat.GetKey("旗舰（Ultra）"); got != "mode-ultra" {
+		t.Errorf("GetKey(\"旗舰（Ultra）\") = %q, want mode-ultra", got)
+	}
+	if cat.DefaultName == "" || cat.ModelSource(cat.GetKey(cat.DefaultName)) != "organization" {
+		t.Errorf("default model = %q, want an organization model", cat.DefaultName)
 	}
 }

@@ -1146,3 +1146,30 @@ func scanTagBalance(doc string) (int, []int, error) {
 	}
 	return depth, viewDepths, nil
 }
+
+// Nested <form> tags are invalid HTML5 (browsers discard the inner <form>,
+// causing submit buttons to perform a raw GET reload on the outer <form>
+// instead of running Alpine's @submit.prevent handler).
+func TestNoNestedFormInPages(t *testing.T) {
+	for _, p := range pages {
+		b, err := fs.ReadFile(pageFS, "pages/"+p.key+".html")
+		if err != nil {
+			t.Fatalf("read pages/%s.html: %v", p.key, err)
+		}
+		src := string(b)
+		depth := 0
+		for i := 0; i < len(src); i++ {
+			if strings.HasPrefix(src[i:], "<form") && (i+5 == len(src) || src[i+5] == ' ' || src[i+5] == '>') {
+				depth++
+				if depth > 1 {
+					t.Errorf("pages/%s.html contains nested <form> at byte %d", p.key, i)
+				}
+			} else if strings.HasPrefix(src[i:], "</form>") {
+				depth--
+			}
+		}
+		if depth != 0 {
+			t.Errorf("pages/%s.html has unbalanced <form> tags (depth=%d)", p.key, depth)
+		}
+	}
+}

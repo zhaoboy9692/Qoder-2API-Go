@@ -698,11 +698,17 @@ func (s *Store) AddAccountWithRegion(pat, note, region string) (*Account, error)
 	return &entry, nil
 }
 
-// normalizeRegion canonicalizes a stored region to "" (CN default) or "global".
+// normalizeRegion canonicalizes a stored region: "global", "cn", "auto", or ""
+// (legacy unset default). Preserving explicit "cn" and "auto" distinguishes an
+// operator's explicit China pin from automatic region detection.
 func normalizeRegion(region string) string {
 	switch strings.ToLower(strings.TrimSpace(region)) {
 	case "global", "intl", "international":
 		return "global"
+	case "cn":
+		return "cn"
+	case "auto":
+		return "auto"
 	default:
 		return ""
 	}

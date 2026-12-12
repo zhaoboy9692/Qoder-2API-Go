@@ -17,10 +17,10 @@ PAGE('token', {
     if(!pat){ this.toast('令牌不能为空','err'); return; }
     this.busy(async()=>{
       await this.api('/admin/api/accounts',{method:'POST',body:JSON.stringify({
-        pat, note:(this.accountForm.note||'').trim(), region:(this.accountForm.region||'cn') })});
+        pat, note:(this.accountForm.note||'').trim(), region:(this.accountForm.region||'auto') })});
       this.toast('账号已添加','ok');
       this.accountModal = false;
-      this.accountForm = {pat:'',note:'',region:'cn'};
+      this.accountForm = {pat:'',note:'',region:'auto'};
       this.loadAccounts();
     })();
   },

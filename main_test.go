@@ -1,11 +1,13 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -881,5 +883,121 @@ func TestBridgeForAccountIgnoresNote(t *testing.T) {
 	snap.Region = "global"
 	if b3 := p.bridgeForAccount(snap); b3 == b1 {
 		t.Error("a region change must rebuild the bridge")
+	}
+}
+
+// A region="auto" (or "") global account must resolve synchronously on
+// off-hot-path probes (quota refresh, check-in, manual check, catalog union),
+// and panel polling via accountRuntime must never destroy or replace the cached
+// bridge instance.
+func TestAutoRegionDoesNotThrashBridgeAndResolvesGlobalSync(t *testing.T) {
+	globalSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		io.WriteString(w, `{"name":"gl-user","id":"u-gl","refreshToken":"rt","securityOauthToken":"sot","expireTime":1999999999999}`)
+	}))
+	t.Cleanup(globalSrv.Close)
+	cnSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusUnauthorized)
+		io.WriteString(w, `{"message":"personal token is invalid"}`)
+	}))
+	t.Cleanup(cnSrv.Close)
+
+	s, err := store.New(t.TempDir() + "/data.json")
+	if err != nil {
+		t.Fatalf("store.New: %v", err)
+	}
+	acc, err := s.AddAccountWithRegion("pt-auto-global", "海外自动号", "auto")
+	if err != nil {
+		t.Fatalf("AddAccountWithRegion: %v", err)
+	}
+	if acc.Region != "auto" {
+		t.Fatalf("stored region = %q, want auto", acc.Region)
+	}
+	p := newBridgeProvider(s)
+	p.probeEndpoints = []*auth.RegionConfig{
+		{Name: "global", AuthBase: globalSrv.URL, ChatBase: globalSrv.URL, OpenAPIBase: globalSrv.URL, NeedsOpenAPIToken: true},
+		{Name: "cn", AuthBase: cnSrv.URL, ChatBase: cnSrv.URL, OpenAPIBase: cnSrv.URL},
+	}
+
+	gotRegion := p.resolveRegionSync(context.Background(), *acc)
+	if gotRegion != "global" {
+		t.Fatalf("resolveRegionSync = %q, want global", gotRegion)
+	}
+
+	// Both raw store.Account (Region="auto") and router-rewritten Account
+	// (Region="global") must share the exact same bridge pointer.
+	rawAcc, _ := s.GetAccount(acc.ID)
+	bFromRaw := p.bridgeForAccount(rawAcc)
+	routedAcc := rawAcc
+	routedAcc.Region = p.effectiveRegion(rawAcc)
+	bFromRouter := p.bridgeForAccount(routedAcc)
+	if bFromRaw != bFromRouter {
+		t.Fatal("raw auto account and routed account produced different bridges (cache thrash)")
+	}
+	if bFromRaw.Region.Name != "global" {
+		t.Errorf("bridge region = %q, want global", bFromRaw.Region.Name)
+	}
+
+	// Panel polling via accountRuntime must be read-only and keep the bridge intact.
+	_, capVal, _ := p.accountRuntime(acc.ID)
+	if capVal < 1 {
+		t.Errorf("accountRuntime capacity = %d, want >= 1", capVal)
+	}
+	if p.bridgeForAccount(rawAcc) != bFromRaw {
+		t.Fatal("accountRuntime polling replaced the cached bridge")
+	}
+}
+
+// In a mixed CN + Global pool, an unprefixed request (RegionDefault) prefers CN,
+// but when CN accounts' cached catalogs lack an organization model that a
+// Global account carries, the router must cross over to Global automatically.
+func TestRouterDefaultRegionCrossesToGlobalForEnterpriseModel(t *testing.T) {
+	cnSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.Contains(r.URL.Path, "jobToken") {
+			io.WriteString(w, `{"name":"cn","id":"u1","refreshToken":"rt","securityOauthToken":"sot","expireTime":1999999999999}`)
+			return
+		}
+		io.WriteString(w, `{"chat":[{"key":"qmodel_latest","display_name":"Qwen4-Max","enable":true}]}`)
+	}))
+	t.Cleanup(cnSrv.Close)
+
+	glSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.Contains(r.URL.Path, "jobToken") {
+			io.WriteString(w, `{"name":"gl","id":"u2","refreshToken":"rt","securityOauthToken":"sot","expireTime":1999999999999}`)
+			return
+		}
+		io.WriteString(w, `{"chat":[{"key":"qmodel_latest","display_name":"Qwen4-Max","enable":true}],`+
+			`"byok_enterprise":[{"key":"mode-ultra","display_name":"旗舰（Ultra）","enable":true,"source":"organization"}]}`)
+	}))
+	t.Cleanup(glSrv.Close)
+
+	s, err := store.New(t.TempDir() + "/data.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cnAcc, _ := s.AddAccountWithRegion("pt-cn", "国内", "cn")
+	glAcc, _ := s.AddAccountWithRegion("pt-gl", "国际企业", "global")
+	p := newBridgeProvider(s)
+
+	// Seed bridges pointed at the fake regional gateways and warm their catalogs.
+	bCN := bridge.NewOpenAiBridge("pt-cn", &auth.RegionConfig{Name: "cn", AuthBase: cnSrv.URL, ChatBase: cnSrv.URL})
+	bGL := bridge.NewOpenAiBridge("pt-gl", &auth.RegionConfig{Name: "global", AuthBase: glSrv.URL, ChatBase: glSrv.URL})
+	bCN.GetCatalog(context.Background())
+	bGL.GetCatalog(context.Background())
+
+	n := p.maxConcurrency()
+	p.mu.Lock()
+	p.bridges[cnAcc.ID] = bCN
+	p.bridgeSig[cnAcc.ID] = "pt-cn|cn|" + strconv.Itoa(n)
+	p.bridges[glAcc.ID] = bGL
+	p.bridgeSig[glAcc.ID] = "pt-gl|global|" + strconv.Itoa(n)
+	p.mu.Unlock()
+
+	// Shared system model still prefers CN under RegionDefault.
+	if got := pickWith(p, "Qwen4-Max", models.RegionDefault, nil); got != cnAcc.ID {
+		t.Errorf("RegionDefault for shared model = %q, want CN %q", got, cnAcc.ID)
+	}
+	// Enterprise model only on Global crosses over automatically without gl/ prefix.
+	if got := pickWith(p, "旗舰（Ultra）", models.RegionDefault, nil); got != glAcc.ID {
+		t.Errorf("RegionDefault for global-only enterprise model = %q, want Global %q", got, glAcc.ID)
 	}
 }

@@ -234,17 +234,34 @@ func MakeChatHandler(resolver BridgeResolver, rec *stats.Recorder, lr *logs.Reco
 				break
 			}
 			var authErr *auth.AuthError
+			var unsupportedErr *models.UnsupportedModelError
 			var repErr *StreamReportedError
-			if failover != nil && attempt < maxFailoverAttempts && errors.As(err, &authErr) &&
-				!errors.As(err, &repErr) && !errors.Is(err, context.Canceled) {
-				// Exclude the account that just failed, then ask for another.
-				routeReq.Exclude[rb.AccountID] = true
-				if next := failover(rb.AccountID, routeReq, routeReq.Exclude, authErr); next != nil && next.Bridge != nil {
-					log.Printf("[bridge] upstream auth failure on account %s; retrying on another account", rb.AccountID)
-					rb, b = next, next.Bridge
-					entry.KeyID, entry.KeyNote = next.KeyID, next.KeyNote
-					entry.AccountID, entry.AccountNote, entry.Region = next.AccountID, next.AccountNote, next.Region
-					continue
+			if attempt < maxFailoverAttempts && !errors.As(err, &repErr) && !errors.Is(err, context.Canceled) {
+				if failover != nil && errors.As(err, &authErr) {
+					// Exclude the account that just failed, then ask for another.
+					routeReq.Exclude[rb.AccountID] = true
+					if next := failover(rb.AccountID, routeReq, routeReq.Exclude, authErr); next != nil && next.Bridge != nil {
+						log.Printf("[bridge] upstream auth failure on account %s; retrying on another account", rb.AccountID)
+						rb, b = next, next.Bridge
+						entry.KeyID, entry.KeyNote = next.KeyID, next.KeyNote
+						entry.AccountID, entry.AccountNote, entry.Region = next.AccountID, next.AccountNote, next.Region
+						continue
+					}
+				} else if resolver != nil && rb.AccountID != "" && errors.As(err, &unsupportedErr) && !routeReq.Exclude[rb.AccountID] {
+					// Heterogeneous pool (e.g. only some accounts belong to an
+					// organization with byok_enterprise): an account whose
+					// catalog was cold when routed has now populated its cache
+					// and found the model missing. Re-pick without cooling the
+					// healthy account down.
+					routeReq.Exclude[rb.AccountID] = true
+					if next := resolver(routeReq); next != nil && next.Bridge != nil &&
+						next.AccountID != rb.AccountID && !routeReq.Exclude[next.AccountID] {
+						log.Printf("[bridge] model %q not in account %s catalog; rerouting to account %s", bareModel, rb.AccountID, next.AccountID)
+						rb, b = next, next.Bridge
+						entry.KeyID, entry.KeyNote = next.KeyID, next.KeyNote
+						entry.AccountID, entry.AccountNote, entry.Region = next.AccountID, next.AccountNote, next.Region
+						continue
+					}
 				}
 			}
 			handleChatError(w, entry, record, err, clientGone(err))
@@ -491,6 +508,43 @@ func MakeModelsHandler(resolver BridgeResolver) http.HandlerFunc {
 			bs, _ := marshalNoEscape(payload)
 			w.Write(bs)
 			return
+		}
+		payload := models.ModelsPayload(nil)
+		w.Header().Set("Content-Type", "application/json")
+		bs, _ := marshalNoEscape(payload)
+		w.Write(bs)
+	}
+}
+
+// MakeUnionModelsHandler creates a /v1/models handler backed by a pool-wide
+// model-name union (validateKey gates dynamic lookup; invalid/missing keys or
+// empty results fall back to the built-in default catalog). Unlike routing
+// through BridgeResolver, listing models neither increments per-account chat
+// request counters nor advances the router's rotation cursor, and always
+// includes models exclusive to a subset of accounts (global or enterprise).
+func MakeUnionModelsHandler(validateKey func(string) bool, unionFetcher func(context.Context) []string) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		token := extractBearerToken(r)
+		if token != "" && (validateKey == nil || validateKey(token)) && unionFetcher != nil {
+			if names := unionFetcher(r.Context()); len(names) > 0 {
+				data := make([]map[string]interface{}, 0, len(names))
+				for _, name := range names {
+					data = append(data, map[string]interface{}{
+						"id":       name,
+						"object":   "model",
+						"created":  0,
+						"owned_by": "qoder",
+					})
+				}
+				payload := map[string]interface{}{
+					"object": "list",
+					"data":   data,
+				}
+				w.Header().Set("Content-Type", "application/json")
+				bs, _ := marshalNoEscape(payload)
+				w.Write(bs)
+				return
+			}
 		}
 		payload := models.ModelsPayload(nil)
 		w.Header().Set("Content-Type", "application/json")

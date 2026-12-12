@@ -145,10 +145,14 @@ func (r *router) notSaturated(acc store.Account) bool {
 	return b.InFlight() < c
 }
 
-// supportsModel is a soft preference: when at least one candidate has a cached
-// catalog that knows the model, restrict to those; otherwise leave the set
-// alone (the catalog may simply not have been fetched yet).
-func (r *router) supportsModel(candidates []store.Account, bareModel string) []store.Account {
+// supportsModel restricts candidates to accounts whose cached catalog knows
+// bareModel (or whose catalog has not been fetched yet). When every candidate's
+// catalog has been fetched and none knows the model:
+//   - on the initial pick (!isRetry), keep candidates intact so HandleChat runs
+//     once and produces the canonical 400 UnsupportedModelError;
+//   - on a retry (isRetry), return nil so the handler stops immediately instead
+//     of cycling through accounts already proven not to have the model.
+func (r *router) supportsModel(candidates []store.Account, bareModel string, isRetry bool) []store.Account {
 	if bareModel == "" {
 		return candidates
 	}
@@ -165,24 +169,17 @@ func (r *router) supportsModel(candidates []store.Account, bareModel string) []s
 		supported = append(supported, acc) // unknown catalog: keep it
 	}
 	if len(supported) == 0 {
+		if isRetry {
+			return nil
+		}
 		return candidates
 	}
 	return supported
 }
 
-// pick selects an account for one chat request. It returns the chosen account,
-// the sticky key (for the success binding) and whether a route exists at all.
-func (r *router) pick(apiKeyID, bareModel, seed string, filter models.RegionFilter, exclude map[string]bool) (store.Account, string, bool) {
-	accounts := r.deps.accounts()
-	if len(accounts) == 0 {
-		return store.Account{}, "", false
-	}
-	cfg := r.deps.config()
-	stickyKey := stickyKeyFor(apiKeyID, seed)
-
-	base := regionBase(accounts, filter)
-	now := time.Now()
-
+// selectCandidates filters base down to usable, model-supporting accounts,
+// relaxing the credit threshold when every eligible account sits below it.
+func (r *router) selectCandidates(base []store.Account, bareModel string, exclude map[string]bool, cfg store.AutoSwitch, now time.Time) []store.Account {
 	candidates := make([]store.Account, 0, len(base))
 	eligible := 0
 	for _, acc := range base {
@@ -209,7 +206,53 @@ func (r *router) pick(apiKeyID, bareModel, seed string, filter models.RegionFilt
 			candidates = relaxed
 		}
 	}
-	candidates = r.supportsModel(candidates, bareModel)
+	return r.supportsModel(candidates, bareModel, len(exclude) > 0)
+}
+
+// hasKnownModelSupport reports whether at least one candidate either lacks a
+// cached catalog (still worth trying) or affirmatively lists bareModel.
+func (r *router) hasKnownModelSupport(candidates []store.Account, bareModel string) bool {
+	if bareModel == "" {
+		return len(candidates) > 0
+	}
+	for _, acc := range candidates {
+		b := r.deps.bridge(acc)
+		if b == nil {
+			return true
+		}
+		cat := b.CachedCatalog()
+		if cat == nil || cat.GetKey(bareModel) != "" {
+			return true
+		}
+	}
+	return false
+}
+
+// pick selects an account for one chat request. It returns the chosen account,
+// the sticky key (for the success binding) and whether a route exists at all.
+func (r *router) pick(apiKeyID, bareModel, seed string, filter models.RegionFilter, exclude map[string]bool) (store.Account, string, bool) {
+	accounts := r.deps.accounts()
+	if len(accounts) == 0 {
+		return store.Account{}, "", false
+	}
+	cfg := r.deps.config()
+	stickyKey := stickyKeyFor(apiKeyID, seed)
+
+	base := regionBase(accounts, filter)
+	now := time.Now()
+
+	candidates := r.selectCandidates(base, bareModel, exclude, cfg, now)
+	// RegionDefault prefers CN, not pins CN: if every CN account is excluded,
+	// cooling, or known not to carry bareModel (e.g. an enterprise model that
+	// lives on a global Teams account), fall back to the full pool so mixed
+	// CN+global pools can serve unprefixed requests seamlessly.
+	if filter == models.RegionDefault && len(base) < len(accounts) &&
+		(len(candidates) == 0 || !r.hasKnownModelSupport(candidates, bareModel)) {
+		if all := r.selectCandidates(accounts, bareModel, exclude, cfg, now); len(all) > 0 &&
+			(len(candidates) == 0 || r.hasKnownModelSupport(all, bareModel)) {
+			candidates = all
+		}
+	}
 
 	// Free-slot candidates first; if every usable account is saturated, fall
 	// back to the usable set and let the per-account chatSlots queue the request

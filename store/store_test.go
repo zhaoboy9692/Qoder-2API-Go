@@ -919,3 +919,21 @@ func TestUsableCORSSpec(t *testing.T) {
 		}
 	}
 }
+
+func TestAddAccountPreservesAutoAndExplicitCNRegion(t *testing.T) {
+	s := tempStore(t)
+	autoAcc, err := s.AddAccountWithRegion("pt-auto-1", "自动", "auto")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if autoAcc.Region != "auto" {
+		t.Errorf("auto region = %q, want auto", autoAcc.Region)
+	}
+	cnAcc, err := s.AddAccountWithRegion("pt-cn-1", "国内", "CN")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cnAcc.Region != "cn" {
+		t.Errorf("cn region = %q, want cn", cnAcc.Region)
+	}
+}

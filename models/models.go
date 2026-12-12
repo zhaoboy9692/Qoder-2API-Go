@@ -108,6 +108,14 @@ type ModelCatalog struct {
 	VisionModels map[string]bool   // display_name set
 	DefaultName  string            // used when model param is empty
 
+	// EnterpriseAliases maps "企业/<display_name>" → key for every enabled
+	// organization entry, even when its bare display_name did not collide with
+	// a system model (e.g. after the system counterpart is retired). Keeping
+	// these out of ModelMap avoids duplicate entries in /v1/models while
+	// ensuring downstream channels configured with "企业/xxx" do not break
+	// with HTTP 400 the day the system model goes offline.
+	EnterpriseAliases map[string]string
+
 	// Caps carries the per-model limits the official client reads from the
 	// catalog before building a gateway request, keyed by the qoder internal
 	// key. A missing entry means the catalog was unavailable, and callers fall
@@ -195,9 +203,16 @@ func (c *ModelCatalog) Keys() []string {
 	return keys
 }
 
-// GetKey returns the qoder key for a display_name, or "" if not found.
+// GetKey returns the qoder key for a display_name (or an "企业/<name>"
+// organization alias), or "" if not found.
 func (c *ModelCatalog) GetKey(displayName string) string {
-	return c.ModelMap[displayName]
+	if key := c.ModelMap[displayName]; key != "" {
+		return key
+	}
+	if c.EnterpriseAliases != nil {
+		return c.EnterpriseAliases[displayName]
+	}
+	return ""
 }
 
 // MaxOutputTokens returns the gateway's default completion cap for a qoder key,
@@ -259,6 +274,7 @@ func ExtractCatalog(raw map[string]interface{}) *ModelCatalog {
 		return nil
 	}
 	modelMap := map[string]string{}
+	aliases := map[string]string{}
 	vision := map[string]bool{}
 	caps := map[string]*ModelCaps{}
 	for _, scene := range CatalogScenes {
@@ -268,29 +284,35 @@ func ExtractCatalog(raw map[string]interface{}) *ModelCatalog {
 		}
 		mergeSceneEntries(sceneList, modelMap, vision, caps)
 	}
+	// Merge organization models before checking for an empty catalog: when an
+	// enterprise disables or retires all non-enterprise (chat/app) models so
+	// members can ONLY use byok_enterprise, the organization entries must take
+	// over the catalog instead of returning nil and falling back to stale
+	// built-in system keys. Responses with only unrelated scenes (e.g.
+	// byok_teams) still yield an empty modelMap and return nil below.
+	if orgList, ok := raw[EnterpriseScene].([]interface{}); ok {
+		mergeEnterpriseEntries(orgList, modelMap, aliases, vision, caps)
+	}
 	if len(modelMap) == 0 {
 		return nil
 	}
-	// The organization scene only adds: it can neither replace a system model
-	// nor make an otherwise empty catalog usable, so an account without one
-	// resolves exactly as before.
-	if orgList, ok := raw[EnterpriseScene].([]interface{}); ok {
-		mergeEnterpriseEntries(orgList, modelMap, vision, caps)
-	}
 	return &ModelCatalog{
-		ModelMap:     modelMap,
-		VisionModels: vision,
-		Caps:         caps,
-		DefaultName:  nameForKey(modelMap, PreferredDefaultKey),
+		ModelMap:          modelMap,
+		EnterpriseAliases: aliases,
+		VisionModels:      vision,
+		Caps:              caps,
+		DefaultName:       nameForKey(modelMap, PreferredDefaultKey),
 	}
 }
 
 // mergeEnterpriseEntries folds the organization scene into the accumulated
-// tables. An entry whose display name is free is listed as-is (旗舰（Ultra）);
-// one that collides with a system model is listed under EnterprisePrefix
-// (企业/Qwen4-Max), because both are distinct upstream models a caller may
-// want — notably once the system one is retired.
-func mergeEnterpriseEntries(sceneList []interface{}, modelMap map[string]string, vision map[string]bool, caps map[string]*ModelCaps) {
+// tables. An entry whose display name is free is listed as-is (旗舰（Ultra）, or
+// Qwen4-Max once the system counterpart is retired); one that collides with a
+// live system model is listed under EnterprisePrefix (企业/Qwen4-Max). In both
+// cases, EnterprisePrefix+rawName is also recorded in aliases so callers that
+// explicitly pinned "企业/Qwen4-Max" keep working after the system model is
+// retired.
+func mergeEnterpriseEntries(sceneList []interface{}, modelMap, aliases map[string]string, vision map[string]bool, caps map[string]*ModelCaps) {
 	for _, item := range sceneList {
 		m, ok := item.(map[string]interface{})
 		if !ok {
@@ -301,12 +323,17 @@ func mergeEnterpriseEntries(sceneList []interface{}, modelMap map[string]string,
 			continue
 		}
 		key, _ := m["key"].(string)
-		name, _ := m["display_name"].(string)
-		if key == "" || name == "" || key == "auto" {
+		rawName, _ := m["display_name"].(string)
+		if key == "" || rawName == "" || key == "auto" {
 			continue
 		}
+		prefixed := EnterprisePrefix + rawName
+		if _, seen := aliases[prefixed]; !seen {
+			aliases[prefixed] = key
+		}
+		name := rawName
 		if _, seen := modelMap[name]; seen {
-			name = EnterprisePrefix + name
+			name = prefixed
 		}
 		if _, seen := modelMap[name]; seen {
 			continue
@@ -314,15 +341,23 @@ func mergeEnterpriseEntries(sceneList []interface{}, modelMap map[string]string,
 		modelMap[name] = key
 		if isVL, ok := m["is_vl"].(bool); ok && isVL {
 			vision[name] = true
+			vision[prefixed] = true
 		}
 		maxOut, ok := positiveInt(m["max_output_tokens"])
 		if !ok {
 			maxOut = DefaultMaxOutputTokens
 		}
-		caps[key] = &ModelCaps{
-			IsReasoning:     reasoningCapability(m),
-			MaxOutputTokens: maxOut,
-			Source:          EnterpriseSource,
+		src, _ := m["source"].(string)
+		src = strings.TrimSpace(src)
+		if src == "" {
+			src = EnterpriseSource
+		}
+		if _, exists := caps[key]; !exists {
+			caps[key] = &ModelCaps{
+				IsReasoning:     reasoningCapability(m),
+				MaxOutputTokens: maxOut,
+				Source:          src,
+			}
 		}
 	}
 }
@@ -357,9 +392,11 @@ func mergeSceneEntries(sceneList []interface{}, modelMap map[string]string, visi
 		if !ok {
 			maxOut = DefaultMaxOutputTokens
 		}
+		src, _ := m["source"].(string)
 		caps[key] = &ModelCaps{
 			IsReasoning:     reasoningCapability(m),
 			MaxOutputTokens: maxOut,
+			Source:          strings.TrimSpace(src),
 		}
 	}
 }

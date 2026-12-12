@@ -55,7 +55,9 @@ type Admin struct {
 	logRec           *logs.Recorder
 	accountChecker   AccountChecker
 	onAccountSwitch  func()
+	onRegionChange   func(accountID string)
 	accountRuntime   AccountRuntime
+	accountSnapshot  func(accountID string) *store.AccountSnapshot
 	accountCheckiner AccountCheckiner
 	sessions         map[string]time.Time
 	sessionMu        sync.Mutex
@@ -85,6 +87,18 @@ func (a *Admin) SetAccountChecker(fn AccountChecker) {
 
 // SetAccountSwitchedHook installs the post-switch callback (routing rebind).
 func (a *Admin) SetAccountSwitchedHook(fn func()) { a.onAccountSwitch = fn }
+
+// SetAccountRegionChangedHook installs a callback fired when an account's
+// region is edited or the account is deleted, so cached auto-region probes can
+// be invalidated immediately.
+func (a *Admin) SetAccountRegionChangedHook(fn func(accountID string)) { a.onRegionChange = fn }
+
+// SetAccountSnapshotLookup installs an optional live-snapshot reader so the
+// panel reflects in-memory passive deductions, cooldowns and fresh probes
+// immediately instead of lagging behind the 30s disk flush.
+func (a *Admin) SetAccountSnapshotLookup(fn func(accountID string) *store.AccountSnapshot) {
+	a.accountSnapshot = fn
+}
 
 // SetAccountRuntime installs the per-account concurrency reporter used by the
 // account list. Wiring happens before the server starts serving.
@@ -783,6 +797,10 @@ type accountView struct {
 
 // accountViews maps the pool to its wire form, marking the active entry.
 func accountViews(accounts []store.Account, activeID string, runtime AccountRuntime) []accountView {
+	return accountViewsWithLive(accounts, activeID, runtime, nil)
+}
+
+func accountViewsWithLive(accounts []store.Account, activeID string, runtime AccountRuntime, liveSnap func(string) *store.AccountSnapshot) []accountView {
 	out := make([]accountView, 0, len(accounts))
 	for i := range accounts {
 		acc := accounts[i]
@@ -793,6 +811,12 @@ func accountViews(accounts []store.Account, activeID string, runtime AccountRunt
 		inflight, capacity, requests := 0, 0, int64(0)
 		if runtime != nil {
 			inflight, capacity, requests = runtime(acc.ID)
+		}
+		snap := acc.Snapshot
+		if liveSnap != nil {
+			if s := liveSnap(acc.ID); s != nil {
+				snap = s
+			}
 		}
 		out = append(out, accountView{
 			ID:                acc.ID,
@@ -806,7 +830,7 @@ func accountViews(accounts []store.Account, activeID string, runtime AccountRunt
 			InFlight:          inflight,
 			Capacity:          capacity,
 			Requests:          requests,
-			Snapshot:          acc.Snapshot,
+			Snapshot:          snap,
 			AutoCheckin:       acc.AutoCheckin,
 			CheckinTime:       acc.CheckinTime,
 			LastCheckinAt:     acc.LastCheckinAt,
@@ -826,7 +850,7 @@ func accountViews(accounts []store.Account, activeID string, runtime AccountRunt
 func (a *Admin) handleAccounts(w http.ResponseWriter, r *http.Request) {
 	switch r.Method {
 	case http.MethodGet:
-		writeJSON(w, 200, map[string]interface{}{"accounts": accountViews(a.store.ListAccounts(), a.store.GetActiveAccountID(), a.accountRuntime)})
+		writeJSON(w, 200, map[string]interface{}{"accounts": accountViewsWithLive(a.store.ListAccounts(), a.store.GetActiveAccountID(), a.accountRuntime, a.accountSnapshot)})
 	case http.MethodPost:
 		var body struct {
 			PAT    string `json:"pat"`
@@ -856,6 +880,9 @@ func (a *Admin) handleAccounts(w http.ResponseWriter, r *http.Request) {
 		if err := a.store.DeleteAccount(id); err != nil {
 			writeJSONError(w, 404, err.Error())
 			return
+		}
+		if a.onRegionChange != nil {
+			a.onRegionChange(id)
 		}
 		writeJSON(w, 200, map[string]string{"status": "deleted"})
 	default:
@@ -954,6 +981,9 @@ func (a *Admin) handleAccountRegion(w http.ResponseWriter, r *http.Request) {
 	if err := a.store.SetAccountRegion(body.ID, body.Region); err != nil {
 		writeJSONError(w, 400, err.Error())
 		return
+	}
+	if a.onRegionChange != nil {
+		a.onRegionChange(body.ID)
 	}
 	writeJSON(w, 200, map[string]string{"status": "ok"})
 }
@@ -1217,7 +1247,7 @@ func (a *Admin) handleStats(w http.ResponseWriter, r *http.Request) {
 	}
 	// 池内各账号的额度快照：统计页「额度明细」按账号逐行展示（多账号时），
 	// 数据来自被动扣减 + 周期权威刷新，口径为账号级官方额度。
-	out["pool_accounts"] = accountViews(a.store.ListAccounts(), a.store.GetActiveAccountID(), a.accountRuntime)
+	out["pool_accounts"] = accountViewsWithLive(a.store.ListAccounts(), a.store.GetActiveAccountID(), a.accountRuntime, a.accountSnapshot)
 	out["load_balance"] = a.store.GetAutoSwitch()
 	writeJSON(w, 200, out)
 }

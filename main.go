@@ -57,8 +57,9 @@ type bridgeProvider struct {
 	// autoRegion 缓存 region=auto（默认）账号探测出的实际区域
 	//（"cn"/"global"）。探测=用 PAT 向两区端点各发一次轻量 jobToken 交换，
 	// 成功者即该账号所在区域；结果进程内生效，不回写 region（保留「默认」状态）。
-	autoRegion sync.Map
-	autoMu     sync.Mutex
+	autoRegion     sync.Map
+	autoMu         sync.Mutex
+	probeEndpoints []*auth.RegionConfig
 	// onPatChange is fired after a different non-empty PAT was replaced or the
 	// PAT was cleared. It runs without the provider lock held: the callback
 	// takes the recorder lock, and nesting the two risks a lock-order stall.
@@ -83,6 +84,7 @@ func newBridgeProvider(st *store.Store) *bridgeProvider {
 		snapshots:      map[string]*store.AccountSnapshot{},
 		reqCounts:      map[string]int64{},
 		checkinRunning: map[string]bool{},
+		probeEndpoints: []*auth.RegionConfig{auth.Global, auth.CN},
 	}
 	p.router = newRouter(routerDeps{
 		accounts: func() []store.Account {
@@ -91,9 +93,7 @@ func newBridgeProvider(st *store.Store) *bridgeProvider {
 			// 未出结果的账号按历史默认 cn 放行，探测完成后下个请求生效。
 			list := st.ListAccounts()
 			for i := range list {
-				if list[i].Region == "auto" || list[i].Region == "" {
-					list[i].Region = p.autoRegionCached(list[i])
-				}
+				list[i].Region = p.effectiveRegion(list[i])
 			}
 			return list
 		},
@@ -106,18 +106,25 @@ func newBridgeProvider(st *store.Store) *bridgeProvider {
 	return p
 }
 
-// snapshotFor returns the freshest snapshot for an account: the in-memory one
-// (updated by passive deduction / authoritative correction) or the persisted
-// one when no in-memory entry exists yet.
+// snapshotFor returns a copy of the freshest snapshot for an account: the
+// in-memory one (updated by passive deduction / authoritative correction) or
+// the persisted one when no in-memory entry exists yet. Returning a value copy
+// avoids data races with concurrent passive deductions or cooldown writes.
 func (p *bridgeProvider) snapshotFor(id string) *store.AccountSnapshot {
 	p.snapMu.Lock()
-	snap := p.snapshots[id]
-	p.snapMu.Unlock()
-	if snap != nil {
-		return snap
+	var cp store.AccountSnapshot
+	hasMem := false
+	if snap := p.snapshots[id]; snap != nil {
+		cp = *snap
+		hasMem = true
 	}
-	if acc, ok := p.store.GetAccount(id); ok {
-		return acc.Snapshot
+	p.snapMu.Unlock()
+	if hasMem {
+		return &cp
+	}
+	if acc, ok := p.store.GetAccount(id); ok && acc.Snapshot != nil {
+		persisted := *acc.Snapshot
+		return &persisted
 	}
 	return nil
 }
@@ -173,52 +180,129 @@ func (p *bridgeProvider) maxConcurrency() int {
 	return bridge.MaxConcurrencyFromEnv()
 }
 
-// autoRegionFor resolves the effective region of a region=auto account by
-// probing both endpoints with a lightweight PAT→jobToken exchange (global
-// first, then cn). Result is cached for the process lifetime; a probe costs
-// one upstream round-trip per account per restart. Transport-level errors do
-// not pin a verdict (returns the legacy cn default and retries next request).
+func autoRegionKey(acc store.Account) string {
+	if acc.ID != "" {
+		return acc.ID
+	}
+	return "pat:" + acc.PAT
+}
+
+// cachedOrExplicitRegion normalizes acc.Region using any already-cached probe
+// verdict without launching a new background network probe.
+func (p *bridgeProvider) cachedOrExplicitRegion(acc store.Account) string {
+	switch strings.ToLower(strings.TrimSpace(acc.Region)) {
+	case "global", "intl", "international":
+		return "global"
+	case "cn":
+		return "cn"
+	default:
+		if v, ok := p.autoRegion.Load(autoRegionKey(acc)); ok {
+			return v.(string)
+		}
+		return "cn"
+	}
+}
+
+// effectiveRegion resolves acc.Region without blocking: explicit "cn"/"global"
+// pass through; "auto"/"" consults the probe cache (kicking off a background
+// probe on miss and returning the legacy "cn" fallback until it completes).
+func (p *bridgeProvider) effectiveRegion(acc store.Account) string {
+	switch strings.ToLower(strings.TrimSpace(acc.Region)) {
+	case "global", "intl", "international":
+		return "global"
+	case "cn":
+		return "cn"
+	default:
+		return p.autoRegionCached(acc)
+	}
+}
+
+// resolveRegionSync resolves acc.Region for off-hot-path operations (quota
+// refresh, check-in, manual panel check, catalog union). Unlike effectiveRegion,
+// a cold "auto"/"" account is probed synchronously once so the very first check
+// or refresh of a global PAT hits the international gateway instead of 401ing
+// against CN.
+func (p *bridgeProvider) resolveRegionSync(ctx context.Context, acc store.Account) string {
+	switch strings.ToLower(strings.TrimSpace(acc.Region)) {
+	case "global", "intl", "international":
+		return "global"
+	case "cn":
+		return "cn"
+	}
+	key := autoRegionKey(acc)
+	if v, ok := p.autoRegion.Load(key); ok {
+		return v.(string)
+	}
+	if acc.PAT == "" {
+		return "cn"
+	}
+	return p.probeAutoRegion(ctx, acc)
+}
+
 // autoRegionCached 返回已探测的区域；未探测时返回 cn（上游历史默认）并
 // 触发一次后台探测——探测结果写入缓存后，下一个请求即按真实区域路由。
 func (p *bridgeProvider) autoRegionCached(acc store.Account) string {
-	if v, ok := p.autoRegion.Load(acc.ID); ok {
+	key := autoRegionKey(acc)
+	if v, ok := p.autoRegion.Load(key); ok {
 		return v.(string)
 	}
-	p.autoRegionAsync(acc)
+	if acc.PAT != "" {
+		p.autoRegionAsync(acc)
+	}
 	return "cn"
 }
 
-// autoRegionAsync probes both regional endpoints with a lightweight
-// PAT→jobToken exchange (global first, then cn) off the request path.
+// probeAutoRegion exchanges a lightweight jobToken against each regional
+// endpoint (global first, then cn) and caches a definitive verdict.
+func (p *bridgeProvider) probeAutoRegion(ctx context.Context, acc store.Account) string {
+	key := autoRegionKey(acc)
+	if v, ok := p.autoRegion.Load(key); ok {
+		return v.(string)
+	}
+	for _, region := range p.probeEndpoints {
+		probeCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
+		_, err := auth.ExchangeJobToken(probeCtx, acc.PAT,
+			uuid.New().String(), uuid.New().String()[:32], uuid.New().String()[:18], region)
+		cancel()
+		if err == nil {
+			p.autoRegion.Store(key, region.Name)
+			log.Printf("[router] auto region detected for %s: %s", accountLabel(acc), region.Name)
+			return region.Name
+		}
+		var ae *auth.AuthError
+		if errors.As(err, &ae) && ae.StatusCode != 401 && ae.StatusCode != 403 {
+			log.Printf("[router] auto region probe inconclusive for %s (%v); will retry", accountLabel(acc), err)
+			return "cn" // non-verdict failure: retry on a later request
+		}
+		if err != nil && !errors.As(err, &ae) {
+			log.Printf("[router] auto region probe transport error for %s (%v); will retry", accountLabel(acc), err)
+			return "cn"
+		}
+	}
+	// 两区都 401/403：PAT 无效。缓存 cn 避免反复探测，面板「检测」会如实报错。
+	p.autoRegion.Store(key, "cn")
+	log.Printf("[router] auto region probe failed on both endpoints for %s (PAT likely invalid); defaulting to cn", accountLabel(acc))
+	return "cn"
+}
+
+// autoRegionAsync probes both regional endpoints off the request path.
 func (p *bridgeProvider) autoRegionAsync(acc store.Account) {
-	if _, running := p.autoRegion.LoadOrStore(acc.ID+"|probing", true); running {
+	key := autoRegionKey(acc)
+	if _, running := p.autoRegion.LoadOrStore(key+"|probing", true); running {
 		return // already probing
 	}
 	go func() {
-		defer p.autoRegion.Delete(acc.ID + "|probing")
-		for _, region := range []*auth.RegionConfig{auth.Global, auth.CN} {
-			ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
-			_, err := auth.ExchangeJobToken(ctx, acc.PAT,
-				uuid.New().String(), uuid.New().String()[:32], uuid.New().String()[:18], region)
-			cancel()
-			if err == nil {
-				p.autoRegion.Store(acc.ID, region.Name)
-				log.Printf("[router] auto region detected for %s: %s", accountLabel(acc), region.Name)
-				return
-			}
-			var ae *auth.AuthError
-			if errors.As(err, &ae) && ae.StatusCode != 401 && ae.StatusCode != 403 {
-				log.Printf("[router] auto region probe inconclusive for %s (%v); will retry", accountLabel(acc), err)
-				return // non-verdict failure: retry on a later request
-			}
-		}
-		// 两区都 401/403：PAT 无效。缓存 cn 避免反复探测，面板「检测」会如实报错。
-		p.autoRegion.Store(acc.ID, "cn")
-		log.Printf("[router] auto region probe failed on both endpoints for %s (PAT likely invalid); defaulting to cn", accountLabel(acc))
+		defer p.autoRegion.Delete(key + "|probing")
+		p.probeAutoRegion(context.Background(), acc)
 	}()
 }
 
 func (p *bridgeProvider) bridgeForAccount(acc store.Account) *bridge.OpenAiBridge {
+	// Normalize auto/empty region before computing the cache signature so the
+	// router, background quota refresh, check-in, and catalog union all agree
+	// on one signature instead of thrashing p.bridges[acc.ID] between "auto"
+	// and the detected region.
+	acc.Region = p.cachedOrExplicitRegion(acc)
 	// 面板并发值优先，未设置回退环境变量；并发变更也会触发重建。
 	n := p.maxConcurrency()
 	sig := acc.PAT + "|" + acc.Region + "|" + fmt.Sprint(n)
@@ -233,6 +317,41 @@ func (p *bridgeProvider) bridgeForAccount(acc store.Account) *bridge.OpenAiBridg
 	p.bridges[acc.ID] = b
 	p.bridgeSig[acc.ID] = sig
 	return b
+}
+
+// accountRuntime returns an account's live concurrency and request count
+// without constructing or rebuilding its bridge (read-only for panel polling).
+func (p *bridgeProvider) accountRuntime(accountID string) (int, int, int64) {
+	p.mu.Lock()
+	b := p.bridges[accountID]
+	p.mu.Unlock()
+	inflight, capacity := 0, p.maxConcurrency()
+	if b != nil {
+		inflight, capacity = b.InFlight(), b.Capacity()
+	}
+	return inflight, capacity, p.RequestCount(accountID)
+}
+
+// invalidateAccountCache clears cached auto-region verdicts (and, if the
+// account was deleted, drops its bridge/snapshot/counters) when the panel edits
+// an account's region or removes it.
+func (p *bridgeProvider) invalidateAccountCache(accountID string) {
+	if accountID == "" {
+		return
+	}
+	p.autoRegion.Delete(accountID)
+	if _, exists := p.store.GetAccount(accountID); !exists {
+		p.mu.Lock()
+		delete(p.bridges, accountID)
+		delete(p.bridgeSig, accountID)
+		p.mu.Unlock()
+		p.snapMu.Lock()
+		delete(p.snapshots, accountID)
+		p.snapMu.Unlock()
+		p.reqMu.Lock()
+		delete(p.reqCounts, accountID)
+		p.reqMu.Unlock()
+	}
 }
 
 // accountLabel renders the account's log label: its note when set, otherwise a
@@ -270,6 +389,13 @@ func (p *bridgeProvider) pruneBridges(accounts []store.Account) {
 		}
 	}
 	p.mu.Unlock()
+	p.snapMu.Lock()
+	for id := range p.snapshots {
+		if _, ok := live[id]; !ok {
+			delete(p.snapshots, id)
+		}
+	}
+	p.snapMu.Unlock()
 }
 
 // resolveBridge validates the API key and routes the request to an account,
@@ -352,6 +478,7 @@ func (p *bridgeProvider) CheckinAccount(ctx context.Context, accountID string) (
 	if !ok {
 		return auth.CheckinResult{}, fmt.Errorf("账号不存在: %s", accountID)
 	}
+	acc.Region = p.resolveRegionSync(ctx, acc)
 	b := p.bridgeForAccount(acc)
 	if b == nil {
 		return auth.CheckinResult{}, fmt.Errorf("无法创建账号会话")
@@ -567,26 +694,46 @@ func (p *bridgeProvider) handleChatFailover(failedAccountID string, req bridge.R
 	return rb
 }
 
-// modelsUnion merges the model names from every account's catalog so the admin
-// panel (and /v1/models via the default account) reflects models available in
-// any region. Falls back to the built-in catalog when no bridge exists.
+// modelsUnion merges the model names from every enabled account's catalog so
+// the admin panel and /v1/models reflect models available in any region or
+// organization (including byok_enterprise models exclusive to a subset of the
+// pool). Falls back to the built-in catalog when no bridge exists.
 func (p *bridgeProvider) modelsUnion(ctx context.Context) []string {
-	accounts := p.store.ListAccounts()
-	if len(accounts) == 0 {
+	all := p.store.ListAccounts()
+	if len(all) == 0 {
 		b := p.currentBridge()
 		if b == nil {
 			return models.DefaultCatalog().Keys()
 		}
 		return b.GetCatalog(ctx).Keys()
 	}
+	accounts := make([]store.Account, 0, len(all))
+	for _, acc := range all {
+		if !acc.Disabled && acc.PAT != "" {
+			accounts = append(accounts, acc)
+		}
+	}
+	if len(accounts) == 0 {
+		accounts = all
+	}
+	results := make([][]string, len(accounts))
+	var wg sync.WaitGroup
+	for i, acc := range accounts {
+		wg.Add(1)
+		go func(idx int, a store.Account) {
+			defer wg.Done()
+			a.Region = p.resolveRegionSync(ctx, a)
+			if b := p.bridgeForAccount(a); b != nil {
+				results[idx] = b.GetCatalog(ctx).Keys()
+			}
+		}(i, acc)
+	}
+	wg.Wait()
+
 	seen := map[string]struct{}{}
 	var out []string
-	for _, acc := range accounts {
-		b := p.bridgeForAccount(acc)
-		if b == nil {
-			continue
-		}
-		for _, name := range b.GetCatalog(ctx).Keys() {
+	for _, names := range results {
+		for _, name := range names {
 			if _, ok := seen[name]; ok {
 				continue
 			}
@@ -876,6 +1023,7 @@ func main() {
 	// snapshot. When it is the active account, the panel recorder is updated
 	// too. Returns true when a status was obtained.
 	applyAccountFor := func(ctx context.Context, acc store.Account, activeID string) bool {
+		acc.Region = provider.resolveRegionSync(ctx, acc)
 		b := provider.bridgeForAccount(acc)
 		if b == nil {
 			return false
@@ -1002,15 +1150,9 @@ func main() {
 	adminInst.SetAccountSwitchedHook(func() {
 		provider.router.ResetSticky()
 	})
-	adminInst.SetAccountRuntime(func(accountID string) (int, int, int64) {
-		inflight, capacity := 0, 0
-		if acc, ok := st.GetAccount(accountID); ok {
-			if b := provider.bridgeForAccount(acc); b != nil {
-				inflight, capacity = b.InFlight(), b.Capacity()
-			}
-		}
-		return inflight, capacity, provider.RequestCount(accountID)
-	})
+	adminInst.SetAccountRegionChangedHook(provider.invalidateAccountCache)
+	adminInst.SetAccountSnapshotLookup(provider.snapshotFor)
+	adminInst.SetAccountRuntime(provider.accountRuntime)
 	// Account「签到」runs a single check-in for one account (manual trigger from
 	// the panel) and records the result on the account.
 	adminInst.SetAccountCheckiner(func(ctx context.Context, accountID string) (auth.CheckinResult, error) {
@@ -1025,7 +1167,9 @@ func main() {
 	// the endpoint. On-demand only — every check costs a session round-trip.
 	// The result also seeds the auto-switch snapshot for that account.
 	adminInst.SetAccountChecker(func(ctx context.Context, pat, regionName string) (*store.AccountSnapshot, error) {
-		region := auth.RegionByName(regionName)
+		accID := AccountIDByPAT(st, pat)
+		resolvedRegion := provider.resolveRegionSync(ctx, store.Account{ID: accID, PAT: pat, Region: regionName})
+		region := auth.RegionByName(resolvedRegion)
 		b := bridge.NewOpenAiBridge(pat, region)
 		acct := b.EnsureAccountStatus(ctx)
 		if acct == nil {
@@ -1074,7 +1218,7 @@ func main() {
 		}
 	}
 	mux.HandleFunc("/v1/chat/completions", bridge.MakeChatHandler(provider.resolveBridge, rec, logRec, failover, usageHook))
-	mux.HandleFunc("/v1/models", bridge.MakeModelsHandler(provider.resolveBridge))
+	mux.HandleFunc("/v1/models", bridge.MakeUnionModelsHandler(st.ValidateKey, provider.modelsUnion))
 	mux.HandleFunc("/health", healthHandler(st))
 
 	// Root redirect to admin UI

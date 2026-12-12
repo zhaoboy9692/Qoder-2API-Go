@@ -222,8 +222,12 @@ func (b *OpenAiBridge) EnsureAccountStatus(ctx context.Context) *auth.AccountSta
 	b.accountMu.Lock()
 	b.account = cloneAccountStatus(st)
 	b.accountMu.Unlock()
+	var used, total, remaining float64
+	if st.UserQuota != nil {
+		used, total, remaining = st.UserQuota.Used, st.UserQuota.Total, st.UserQuota.Remaining
+	}
 	log.Printf("[bridge] quota usage: userType=%s used=%.2f total=%.2f remaining=%.2f reset=%s quotaExceeded=%t",
-		st.UserType, st.UserQuota.Used, st.UserQuota.Total, st.UserQuota.Remaining,
+		st.UserType, used, total, remaining,
 		fmtResetTime(st.NextResetAtMs), st.IsQuotaExceeded)
 	return cloneAccountStatus(st)
 }

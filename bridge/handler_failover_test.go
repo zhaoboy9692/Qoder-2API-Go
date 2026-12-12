@@ -1,6 +1,7 @@
 package bridge
 
 import (
+	"context"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
@@ -190,5 +191,95 @@ func TestChatHandlerNilFailoverPreservesLegacyMapping(t *testing.T) {
 
 	if w.Code != http.StatusBadGateway {
 		t.Fatalf("status = %d, want 502\n%s", w.Code, w.Body.String())
+	}
+}
+
+// Heterogeneous pool: the first account lacks byok_enterprise (returns
+// UnsupportedModelError once its cold catalog is fetched), while the second
+// account owns the requested organization model. MakeChatHandler must reroute
+// via resolver(routeReq) with the first account excluded, without invoking
+// failover (which would falsely cool down a healthy personal account).
+func TestChatHandlerReroutesOnUnsupportedModelInHeterogeneousPool(t *testing.T) {
+	personal := newFailoverBridge(t, &failoverGateway{}) // only has "Fake-Model"
+
+	mux := http.NewServeMux()
+	mux.HandleFunc("/algo/api/v3/user/jobToken", func(w http.ResponseWriter, r *http.Request) {
+		w.Write([]byte(`{"name":"org","id":"uid2","userType":"teams","refreshToken":"rt","securityOauthToken":"sot","expireTime":` + itoa64(time.Now().Add(6*time.Hour).UnixMilli()) + `}`))
+	})
+	mux.HandleFunc("/algo/api/v2/model/list", func(w http.ResponseWriter, r *http.Request) {
+		w.Write([]byte(`{"chat":[{"key":"qmodel_latest","display_name":"Fake-Model","enable":true}],` +
+			`"byok_enterprise":[{"key":"mode-ultra","display_name":"旗舰（Ultra）","enable":true,"source":"organization"}]}`))
+	})
+	mux.HandleFunc("/algo/api/v2/service/pro/sse/agent_chat_generation", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		flusher := w.(http.Flusher)
+		w.Write([]byte(sseFrame(t, map[string]interface{}{"choices": []interface{}{map[string]interface{}{"delta": map[string]interface{}{"content": "from-org"}}}}) + "\n\n"))
+		w.Write([]byte("data: [DONE]\n\n"))
+		flusher.Flush()
+	})
+	srv := httptest.NewServer(mux)
+	t.Cleanup(srv.Close)
+	enterprise := NewOpenAiBridge("pt-org", &auth.RegionConfig{Name: "test", AuthBase: srv.URL, ChatBase: srv.URL})
+
+	failoverCalls := 0
+	failover := func(string, ResolveRequest, map[string]bool, *auth.AuthError) *ResolvedBridge {
+		failoverCalls++
+		return nil
+	}
+	resolver := func(req ResolveRequest) *ResolvedBridge {
+		if !req.Exclude["acc-personal"] {
+			return &ResolvedBridge{Bridge: personal, AccountID: "acc-personal"}
+		}
+		if !req.Exclude["acc-org"] {
+			return &ResolvedBridge{Bridge: enterprise, AccountID: "acc-org"}
+		}
+		return nil
+	}
+	handler := MakeChatHandler(resolver, nil, nil, failover, nil)
+
+	w := httptest.NewRecorder()
+	req := httptest.NewRequest("POST", "/v1/chat/completions",
+		strings.NewReader(`{"model":"旗舰（Ultra）","messages":[{"role":"user","content":"hi"}]}`))
+	req.Header.Set("Authorization", "Bearer sk-test")
+	handler(w, req)
+
+	if w.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200 after rerouting to enterprise account\n%s", w.Code, w.Body.String())
+	}
+	if !strings.Contains(w.Body.String(), `"content":"from-org"`) {
+		t.Errorf("expected response from enterprise account, got:\n%s", w.Body.String())
+	}
+	if failoverCalls != 0 {
+		t.Errorf("auth failover called %d time(s) for UnsupportedModelError, want 0", failoverCalls)
+	}
+}
+
+func TestMakeUnionModelsHandler(t *testing.T) {
+	handler := MakeUnionModelsHandler(
+		func(key string) bool { return key == "sk-valid" },
+		func(context.Context) []string { return []string{"Fake-Model", "企业/Qwen4-Max", "旗舰（Ultra）"} },
+	)
+
+	// Valid key returns the full pool union (including enterprise models).
+	w := httptest.NewRecorder()
+	req := httptest.NewRequest("GET", "/v1/models", nil)
+	req.Header.Set("Authorization", "Bearer sk-valid")
+	handler(w, req)
+	if w.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200", w.Code)
+	}
+	for _, want := range []string{"Fake-Model", "企业/Qwen4-Max", "旗舰（Ultra）"} {
+		if !strings.Contains(w.Body.String(), want) {
+			t.Errorf("valid key response missing %q:\n%s", want, w.Body.String())
+		}
+	}
+
+	// Invalid key falls back to the built-in default catalog.
+	w = httptest.NewRecorder()
+	req = httptest.NewRequest("GET", "/v1/models", nil)
+	req.Header.Set("Authorization", "Bearer sk-wrong")
+	handler(w, req)
+	if strings.Contains(w.Body.String(), "旗舰（Ultra）") {
+		t.Errorf("invalid key must not expose dynamic union:\n%s", w.Body.String())
 	}
 }

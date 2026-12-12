@@ -223,7 +223,9 @@ func (b *OpenAiBridge) HandleChat(ctx context.Context, w http.ResponseWriter, re
 			supported := ""
 			visionList := make([]string, 0)
 			for k := range catalog.VisionModels {
-				visionList = append(visionList, k)
+				if _, listed := catalog.ModelMap[k]; listed || len(catalog.ModelMap) == 0 {
+					visionList = append(visionList, k)
+				}
 			}
 			sortStrings(visionList)
 			supported = strings.Join(visionList, ", ")
