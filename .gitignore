@@ -2,8 +2,14 @@
 *.exe
 dist/
 
-# Data files (runtime generated)
+# Data & secret files (runtime generated / local backups — never commit)
 data.json
+data.json.*
+data-*.json
+.env
+.env.*
+*.key
+*.pem
 
 # Local reference repos (do not push)
 references/
