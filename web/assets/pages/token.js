@@ -29,25 +29,38 @@ PAGE('token', {
       this.toast(this.qoderLoginStatus,'err');
     }
   },
-  async copyQoderLoginUrl(){
-    if(!this.qoderLoginUrl) return;
+  async _copyText(text){
+    if(!text) return false;
     try{
       if(navigator.clipboard && window.isSecureContext){
-        await navigator.clipboard.writeText(this.qoderLoginUrl);
-      }else{
-        const el = document.createElement('textarea');
-        el.value = this.qoderLoginUrl;
-        el.setAttribute('readonly', '');
-        el.style.position = 'fixed';
-        el.style.opacity = '0';
-        document.body.appendChild(el);
-        el.select();
-        document.execCommand('copy');
-        document.body.removeChild(el);
+        await navigator.clipboard.writeText(text);
+        return true;
       }
-      this.toast('登录链接已复制','ok');
+      const el = document.createElement('textarea');
+      el.value = text;
+      el.setAttribute('readonly', '');
+      el.style.position = 'fixed';
+      el.style.opacity = '0';
+      document.body.appendChild(el);
+      el.select();
+      const ok = document.execCommand('copy');
+      document.body.removeChild(el);
+      return ok;
     }catch(e){
-      this.toast('复制失败，请手动选择链接复制','err');
+      return false;
+    }
+  },
+  async copyQoderLoginUrl(){
+    const ok = await this._copyText(this.qoderLoginUrl);
+    this.toast(ok ? '登录链接已复制' : '复制失败，请手动选择链接复制', ok ? 'ok' : 'err');
+  },
+  async copyAccountToken(acc){
+    try{
+      const r = await this.api('/admin/api/accounts/token?id='+encodeURIComponent(acc.id));
+      const ok = await this._copyText(r && r.token);
+      this.toast(ok ? '令牌已复制' : '复制失败，请重试', ok ? 'ok' : 'err');
+    }catch(e){
+      this.toast(e.message || '复制令牌失败','err');
     }
   },
   openQoderLoginUrl(){

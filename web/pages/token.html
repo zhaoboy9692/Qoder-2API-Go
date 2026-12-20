@@ -30,6 +30,9 @@
                   <tr>
                     <td>
                       <code class="key-chip" :title="acc.pat_masked" x-text="acc.pat_masked"></code>
+                      <button type="button" class="btn btn-ghost btn-sm" style="padding:2px 4px" @click="copyAccountToken(acc)" title="复制完整令牌" aria-label="复制完整令牌" x-show="acc.pat_masked">
+                        <span class="ic" x-html="ic('copy')"></span>
+                      </button>
                       <span class="badge badge-muted" x-show="acc.auth_mode==='desktop'">Qoder 登录</span>
                       <span class="badge badge-ok" x-show="acc.active">主账号</span>
                       <span class="badge badge-muted" x-show="acc.disabled">已停用</span>

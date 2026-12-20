@@ -131,6 +131,7 @@ func (a *Admin) RegisterRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("/admin/api/keys", a.requireAuth(a.handleKeys))
 	mux.HandleFunc("/admin/api/pat", a.requireAuth(a.handlePAT))
 	mux.HandleFunc("/admin/api/accounts", a.requireAuth(a.handleAccounts))
+	mux.HandleFunc("/admin/api/accounts/token", a.requireAuth(a.handleAccountToken))
 	mux.HandleFunc("/admin/api/accounts/login/start", a.requireAuth(a.handleDesktopLoginStart))
 	mux.HandleFunc("/admin/api/accounts/login/poll", a.requireAuth(a.handleDesktopLoginPoll))
 	mux.HandleFunc("/admin/api/accounts/login/cancel", a.requireAuth(a.handleDesktopLoginCancel))
