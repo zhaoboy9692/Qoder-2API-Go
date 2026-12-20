@@ -57,3 +57,11 @@ func TestDesktopBridgeSelectsAppProtocol(t *testing.T) {
 		t.Fatal("legacy PAT bridge must not use the desktop app protocol")
 	}
 }
+
+func TestAppProtocolCanBeForcedOff(t *testing.T) {
+	t.Setenv("QODER_PROTOCOL", "legacy")
+	b := NewOpenAiBridgeWithDesktopToken("dt-test", "drt-test", "uid-1", "tester", "teams", "machine-1", "", "org-1", "", 0, auth.Global, 1)
+	if b.useAppProtocol() {
+		t.Fatal("QODER_PROTOCOL=legacy should force the legacy transport")
+	}
+}

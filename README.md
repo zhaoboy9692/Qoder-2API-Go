@@ -208,6 +208,7 @@ scripts/service.sh update     # 重新构建二进制并重启
 - **桌面登录账号**优先使用 Qoder 0.6.11 app 传输：global 请求 `api.qoder.sh` 并带 `X-Qoder-Region: 2`，同时发送 app 的 `Cosy-Version=1.1.112-hotfix.6`、business/scene/org 等头部；模型列表也走该传输。
 - **PAT 账号**继续使用旧 `api3.qoder.sh`/旧 Cosy 头传输。PAT 换出的 job token 在 app 端点需要 runtime auth 字段，当前尚未内置 WASM 运行时，因此保持兼容优先。
 - 两条传输共用 OpenAI 转换、SSE 解包、账号池与额度逻辑。app 端点返回的 `{headers,body,statusCode}` SSE 包裹由现有转换层处理。
+- 需要临时回退时，可在启动环境中设置 `QODER_PROTOCOL=legacy`，desktop 账号也会改用旧 `/algo` 传输（需重启服务）。
 
 桌面登录协议、COSY 签名/指纹说明和实测限制见 [docs/qoder-desktop-protocol.md](docs/qoder-desktop-protocol.md)；真实账号的全模型流式/非流式测试结果见 [docs/qoder-desktop-model-matrix.md](docs/qoder-desktop-model-matrix.md)。
 

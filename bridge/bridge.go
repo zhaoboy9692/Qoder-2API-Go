@@ -11,6 +11,7 @@ import (
 	"os"
 	"sort"
 	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -233,7 +234,10 @@ const appProtocolVersion = "1.1.112-hotfix.6"
 // transport because their job token needs the app runtime-auth fields rather
 // than the legacy COSY identity.
 func (b *OpenAiBridge) useAppProtocol() bool {
-	return b.authMode == "desktop" && b.Region != nil && b.Region.AppChatBase != ""
+	if !strings.EqualFold(strings.TrimSpace(os.Getenv("QODER_PROTOCOL")), "legacy") {
+		return b.authMode == "desktop" && b.Region != nil && b.Region.AppChatBase != ""
+	}
+	return false
 }
 
 // appProtocolHeaders are the app-only headers from Qoder 0.6.11 that are not
