@@ -33,11 +33,26 @@ func TestUpsertDesktopAccountDeduplicatesByUIDAndRotatesTokens(t *testing.T) {
 	if err := s.UpdateDesktopCredentials(b.ID, "dt-third", "drt-third", 9999, 11111); err != nil {
 		t.Fatalf("update credentials: %v", err)
 	}
-	if err := s.UpdateDesktopProfile(b.ID, "tester", "逢福（逢福）", "new@example.com", "", ""); err != nil {
+	if err := s.UpdateAccountProfile(b.ID, "tester", "逢福（逢福）", "new@example.com", "", ""); err != nil {
 		t.Fatalf("update profile: %v", err)
 	}
 	got, ok := s.GetAccount(b.ID)
 	if !ok || got.PAT != "dt-third" || got.RefreshToken != "drt-third" || got.TokenExpiresAtMs != 9999 || got.RefreshExpiresAtMs != 11111 || got.NickName != "逢福（逢福）" || got.Email != "new@example.com" {
 		t.Fatalf("credential update not applied: %+v ok=%v", got, ok)
+	}
+}
+
+func TestUpdateAccountProfileSupportsPATAccounts(t *testing.T) {
+	s := tempStore(t)
+	acc, err := s.AddAccountWithRegion("pt-profile-test", "测试", "global")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.UpdateAccountProfile(acc.ID, "485880", "逢福（逢福）", "user@example.com", "org-1", "Alibaba"); err != nil {
+		t.Fatalf("update PAT profile: %v", err)
+	}
+	got, _ := s.GetAccount(acc.ID)
+	if got.NickName != "逢福（逢福）" || got.Email != "user@example.com" {
+		t.Fatalf("PAT profile not updated: %+v", got)
 	}
 }

@@ -844,14 +844,14 @@ func (s *Store) UpdateDesktopCredentials(id, accessToken, refreshToken string, e
 	return fmt.Errorf("desktop account not found")
 }
 
-// UpdateDesktopProfile refreshes the informational Qoder profile fields of a
-// desktop account without touching its credentials. Empty arguments keep the
-// existing value. Used by the panel's profile refresh/backfill path.
-func (s *Store) UpdateDesktopProfile(id, userName, nickName, email, orgID, orgName string) error {
+// UpdateAccountProfile refreshes the informational Qoder profile fields of an
+// account (desktop or PAT) without touching its credentials. Empty arguments
+// keep the existing value. Used by the panel's profile refresh/backfill path.
+func (s *Store) UpdateAccountProfile(id, userName, nickName, email, orgID, orgName string) error {
 	s.mu.Lock()
 	for i := range s.config.Accounts {
 		acc := &s.config.Accounts[i]
-		if acc.ID != id || acc.AuthMode != AuthModeDesktop {
+		if acc.ID != id {
 			continue
 		}
 		if userName != "" {
@@ -874,7 +874,7 @@ func (s *Store) UpdateDesktopProfile(id, userName, nickName, email, orgID, orgNa
 		return err
 	}
 	s.mu.Unlock()
-	return fmt.Errorf("desktop account not found")
+	return fmt.Errorf("account not found")
 }
 
 // normalizeRegion canonicalizes a stored region: "global", "cn", "auto", or ""

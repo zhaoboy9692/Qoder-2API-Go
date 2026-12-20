@@ -1,7 +1,6 @@
 package admin
 
 import (
-	"strings"
 	"testing"
 
 	"qoder2api/store"
@@ -33,13 +32,5 @@ func TestAccountProfileEndpointGuards(t *testing.T) {
 	}
 	if got := doRequest(t, a.handleAccountProfile, "POST", "/admin/api/accounts/profile", map[string]string{"id": "missing"}); got.Code != 404 {
 		t.Errorf("unknown id status = %d, want 404", got.Code)
-	}
-	if _, err := a.store.AddAccount("pt-test", ""); err != nil {
-		t.Fatal(err)
-	}
-	acc := a.store.ListAccounts()[0]
-	got := doRequest(t, a.handleAccountProfile, "POST", "/admin/api/accounts/profile", map[string]string{"id": acc.ID})
-	if got.Code != 400 || !strings.Contains(got.Body.String(), "Qoder 登录") {
-		t.Errorf("PAT account status = %d body=%s, want 400", got.Code, got.Body.String())
 	}
 }

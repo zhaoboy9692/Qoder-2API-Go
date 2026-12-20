@@ -231,18 +231,35 @@ func (a *Admin) handleAccountProfile(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, 404, "账号不存在")
 		return
 	}
-	if acc.AuthMode != store.AuthModeDesktop {
-		writeJSONError(w, 400, "只有 Qoder 登录账号支持刷新资料")
-		return
-	}
 	ctx, cancel := context.WithTimeout(r.Context(), 20*time.Second)
 	defer cancel()
-	info, err := auth.FetchDesktopUserInfo(ctx, auth.RegionByName(acc.Region), acc.PAT)
+	region := auth.RegionByName(acc.Region)
+	// A desktop access token (dt-…) is accepted directly by userinfo. A PAT
+	// must first be exchanged for a job token (jt-…); that bearer returns the
+	// same userinfo payload, including the Qoder nickname.
+	bearer := acc.PAT
+	if acc.AuthMode != store.AuthModeDesktop {
+		machineID := acc.MachineID
+		if machineID == "" {
+			machineID = uuid.NewString()
+		}
+		jt, err := auth.ExchangeJobToken(ctx, acc.PAT, machineID, machineID, "5", region)
+		if err != nil {
+			writeJSONError(w, 502, "无法读取 Qoder 用户资料")
+			return
+		}
+		bearer, _ = jt["securityOauthToken"].(string)
+		if bearer == "" {
+			writeJSONError(w, 502, "Qoder 未返回可用的用户令牌")
+			return
+		}
+	}
+	info, err := auth.FetchDesktopUserInfo(ctx, region, bearer)
 	if err != nil {
 		writeJSONError(w, 502, "无法读取 Qoder 用户资料")
 		return
 	}
-	if err := a.store.UpdateDesktopProfile(
+	if err := a.store.UpdateAccountProfile(
 		acc.ID,
 		firstString(info["name"], acc.UserName),
 		firstString(info["nick_name"], firstString(info["nickname"], acc.NickName)),

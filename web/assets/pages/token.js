@@ -10,12 +10,12 @@ PAGE('token', {
   async loadAccounts(){
     try{
       const r = await this.api('/admin/api/accounts'); this.accounts = r.accounts||[];
-      // Older desktop accounts were stored before Qoder's nick_name was
-      // persisted. Backfill it once per page load; the server caches the
-      // result into the account so subsequent loads need no upstream call.
+      // Older accounts (desktop or PAT) may lack Qoder's nick_name. Backfill
+      // once per page load; the server caches the result in the account so
+      // subsequent loads need no upstream call.
       this._profileTrying = this._profileTrying || new Set();
       for(const acc of this.accounts){
-        if(acc.auth_mode !== 'desktop' || acc.nick_name || this._profileTrying.has(acc.id)) continue;
+        if(acc.nick_name || this._profileTrying.has(acc.id)) continue;
         this._profileTrying.add(acc.id);
         this.api('/admin/api/accounts/profile',{method:'POST',body:JSON.stringify({id:acc.id})})
           .then(row=>{ if(row && row.id) Object.assign(acc, row); })
