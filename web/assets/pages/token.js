@@ -20,15 +20,39 @@ PAGE('token', {
       const r = await this.api('/admin/api/accounts/login/start',{method:'POST',body:JSON.stringify({region:this.qoderLoginRegion||'global'})});
       this.qoderLoginId = r.id || '';
       this.qoderLoginUrl = r.auth_url || '';
-      this.qoderLoginStatus = '等待浏览器中完成 Qoder 授权…';
+      this.qoderLoginStatus = '请复制链接到浏览器打开，或点击“直接打开”完成 Qoder 授权…';
       this.qoderLoginBusy = false;
-      try{ window.open(r.auth_url, '_blank', 'noopener'); }catch(e){}
       this._scheduleQoderPoll();
     }catch(e){
       this.qoderLoginBusy = false;
       this.qoderLoginStatus = e.message || '无法开始登录';
       this.toast(this.qoderLoginStatus,'err');
     }
+  },
+  async copyQoderLoginUrl(){
+    if(!this.qoderLoginUrl) return;
+    try{
+      if(navigator.clipboard && window.isSecureContext){
+        await navigator.clipboard.writeText(this.qoderLoginUrl);
+      }else{
+        const el = document.createElement('textarea');
+        el.value = this.qoderLoginUrl;
+        el.setAttribute('readonly', '');
+        el.style.position = 'fixed';
+        el.style.opacity = '0';
+        document.body.appendChild(el);
+        el.select();
+        document.execCommand('copy');
+        document.body.removeChild(el);
+      }
+      this.toast('登录链接已复制','ok');
+    }catch(e){
+      this.toast('复制失败，请手动选择链接复制','err');
+    }
+  },
+  openQoderLoginUrl(){
+    if(!this.qoderLoginUrl) return;
+    window.open(this.qoderLoginUrl, '_blank', 'noopener,noreferrer');
   },
   _scheduleQoderPoll(){
     clearTimeout(this._qoderPollTimer);

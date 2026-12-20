@@ -212,15 +212,22 @@
             <button type="button" class="btn btn-secondary btn-sm" @click="closeQoderLogin()">取消</button>
             <button type="button" class="btn btn-sm" @click="startQoderLogin()" :disabled="qoderLoginBusy">
               <span class="spin" x-show="qoderLoginBusy"></span>
-              <span x-show="!qoderLoginBusy">打开登录页面</span>
+              <span x-show="!qoderLoginBusy">生成登录链接</span>
             </button>
           </div>
         </div>
       </template>
       <template x-if="qoderLoginUrl">
         <div>
-          <p class="field-hint">在浏览器中完成登录后，这里会自动检测并添加账号。</p>
-          <p><a class="btn btn-primary btn-sm" :href="qoderLoginUrl" target="_blank" rel="noreferrer">重新打开 Qoder 登录页</a></p>
+          <p class="field-hint">请复制链接到浏览器打开，或点击“直接打开”。在浏览器中完成登录后，这里会自动检测并添加账号。</p>
+          <div class="form-row">
+            <label class="label">登录链接</label>
+            <input class="input mono" readonly :value="qoderLoginUrl" @focus="$event.target.select()" aria-label="Qoder 登录链接">
+          </div>
+          <div class="row" style="gap:8px;justify-content:flex-start;flex-wrap:wrap">
+            <button type="button" class="btn btn-secondary btn-sm" @click="copyQoderLoginUrl()">复制链接</button>
+            <button type="button" class="btn btn-primary btn-sm" @click="openQoderLoginUrl()">直接打开</button>
+          </div>
           <p class="muted-xs" x-text="qoderLoginStatus"></p>
           <div class="modal-foot">
             <button type="button" class="btn btn-secondary btn-sm" @click="closeQoderLogin()">取消登录</button>
