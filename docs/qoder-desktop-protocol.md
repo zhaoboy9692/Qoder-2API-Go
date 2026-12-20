@@ -13,7 +13,7 @@
 - 内置 worker 版本从 `1.1.107-hotfix.5` 升到 `1.1.112-hotfix.6`，SDK 从 `1.0.62-alpha.30` 升到 `1.0.63-alpha.8`；其引用的 auth WASM 与 0.6.7 **完全相同**（SHA-256 `f266b9d218cf549a411910dd7939ea224bdf874dc9d0536c542889ce7de9bf96`，298,161 字节）。
 - 0.6.11 worker 已移除直接拼接旧 `/algo` 聊天请求的代码，改用 `withWasmSigning`/`withWasmInferSigningMeta`；但 `prepareInferRequest` 最终生成的路径仍是 `/algo/api/v2/service/pro/sse/agent_chat_generation`，实际调用域名为 `api.qoder.sh`（global）或 `gateway.qoder.com.cn`（cn），不是 `/qsvr`。global 需要 `X-Qoder-Region: 2`。`/qsvr` 仍出现在 SDK 的区域/Provider 配置里，但当前 Agent worker 的推理请求不走它。
 - app 在请求前用 WASM 的 `generate_runtime_auth_fields` 从 `{uid, security_oauth_token, organization_id, organization_tags, data_policy_agreed}` 生成 `encrypt_user_info`（280 字符）和 `key`（172 字符）；这两个值直接成为 COSY 的 `info` 与 `Cosy-Key`，MD5 签名公式与旧版一致。请求头使用 `Cosy-ClientType: 5`、`Cosy-Version: 1.1.112-hotfix.6`、`Cosy-Business-Product: cli`、`Cosy-Business-Type: agent`、`Cosy-Scene: assistant`、`Cosy-Organization-Id`、`Cosy-Data-Policy: agree`、`X-Model-Key/X-Model-Source`。
-- 代理新增 desktop app 传输层：使用 app 网关域名 + app 头 + 旧式 COSY 身份，`/v1/models` 与聊天均实测成功。当前 desktop 账号默认走 app 传输；PAT 账号仍保留旧 `/algo` 传输（PAT 的 `jt-` 在 app 端点配旧式身份会得到 `403 Signature invalid`，见第 7 节）。
+- 代理新增 app 传输层：desktop 账号使用 app 网关域名 + app 头 + 旧式 COSY 身份；PAT 账号通过 `scripts/qoder_runtime_fields.mjs` 调用 Qoder auth WASM 生成 `encrypt_user_info/key` 后再走 app 端点。两者 `/v1/models` 与聊天均已实测成功；缺少 Node/Qoder.app 时 PAT 自动回退旧 `/algo` 传输。
 - app 更新后当前账号仍可列出 82 个模型并正常聊天；完整模型矩阵在 app 传输下重新实测通过。
 
 ## 1. 结论摘要
@@ -26,7 +26,7 @@
 - 桌面模式下把 `dt-…` 访问令牌直接放进现有 COSY 会话，不再调用 PAT 的 jobToken 交换。
 - 现有模型目录、OpenAI 请求转换、SSE 转换、账号池和 failover 都可以复用。
 - **desktop/app 账号**优先走 app 传输：Qoder app 实际调用的网关域名（global `api.qoder.sh`）和 app 特有的 COSY 头；模型目录和聊天均已实测通过。app 的 WASM 签名实际仍指向旧 `/algo` 路径，不是 qsvr。
-- **PAT 账号**继续走现有旧传输（`api3.qoder.sh`/`gateway.qoder.com.cn`）。原因是 PAT 换出的 `jt-` 在 app 端点配旧式 COSY 身份会返回 `403 Signature invalid`，需要使用 WASM 生成的 `encrypt_user_info`/`key`；当前 desktop 账号不需要这组字段也能通过，因此先保证 app 登录账号优先，PAT 保持兼容。
+- **PAT 账号**也优先走 app 传输：PAT 的 `jt-` 在 app 端点不能直接用旧式 COSY 身份（会返回 `403 Signature invalid`），因此桥接层通过 `scripts/qoder_runtime_fields.mjs` 调 Qoder auth WASM 生成 `encrypt_user_info`/`key`。Node 或 Qoder.app 不可用时自动回退旧传输（`api3.qoder.sh`/`gateway.qoder.com.cn`）。
 - 第 7 节记录了 app 0.6.11 的真实 WASM 结果与两条链路的差异；之前的“qsvr 是当前推理 base”说法已按实测修正。
 
 完整验证结果：
@@ -273,9 +273,8 @@ POST /algo/api/v2/service/pro/sse/agent_chat_generation
 
 实测：
 - 使用 desktop 的 `dt-…` 时，app 端点接受旧式 COSY 身份与 app 头（`api.qoder.sh` + `X-Qoder-Region: 2`）。
-- 使用 PAT 换出的 `jt-…` 时，app 端点拒绝旧式 COSY 身份（`HTTP 401 403 Signature invalid`）；app 需要先对 `jt-…` 生成 `encrypt_user_info`/`key`。这解释了为什么 PAT 暂时继续走旧传输，而 desktop 账号可以使用 app 传输。
-
-如果之后要让 PAT 也走 app 端点，需要把 `generate_runtime_auth_fields` 对 job token 的结果持久化到账号，并在签名时使用它；当前代理没有引入 Node/WASM 运行时依赖，以免破坏单文件部署。
+- 使用 PAT 换出的 `jt-…` 时，app 端点拒绝旧式 COSY 身份（`HTTP 401 403 Signature invalid`）；需要先用 `generate_runtime_auth_fields` 对 `jt-…` 生成 `encrypt_user_info`/`key`。代理现在通过 `scripts/qoder_runtime_fields.mjs` 调用安装包中的 Qoder auth WASM，在 PAT bootstrap/refresh 时生成这组字段，再走 app 传输；该 helper 需要本机 Node 和 Qoder.app（或 `QODER_AUTH_WASM`），不可用时 PAT 仍走旧传输。
+- 图片输入已用 `image_url`（data URL）在 PAT app 传输上实测，返回正常；模型需要支持视觉。普通文件没有通用 OpenAI `file` 附件字段，需把文件内容放入文本消息（图片作为 `image_url`）。
 
 ## 8. 适配改动
 
@@ -292,9 +291,9 @@ POST /algo/api/v2/service/pro/sse/agent_chat_generation
 
 - 旧 PAT 账号不做数据迁移，`auth_mode` 缺省按 PAT 处理。
 - 旧聊天传输、模型映射、OpenAI 参数透传、SSE 转换、账号池、日志脱敏全部复用；SSE 转换层本来就支持 app 的 `{headers,body,statusCode}` 包裹。
-- desktop 账号默认 preferred app transport；PAT 账号保持旧传输。app transport 使用 `api.qoder.sh`/`gateway.qoder.com.cn` 和 app 头，不使用 `/qsvr`。
+- desktop 和 PAT 账号都优先 app transport；PAT 需要 Node + Qoder auth WASM 生成运行时字段，失败时自动回退旧传输。app transport 使用 `api.qoder.sh`/`gateway.qoder.com.cn` 和 app 头，不使用 `/qsvr`。
 - 桌面模式的账号检测、令牌刷新和完整浏览器登录均已实测成功：浏览器授权 → `/api/v1/deviceToken/poll` → 账号池更新 → 82 个模型可用。刷新通过强制过期触发，轮换后的令牌已写回账号池。
-- app 传输当前用旧式 COSY 身份在 desktop `dt-…` 上验证通过；`generate_runtime_auth_fields` 的精确 WASM 输出版本与 `Cosy-ClientType=5`/`Cosy-Version=1.1.112-hotfix.6` 已记录，但 Go 尚未复制该 AES-GCM 运行时字段生成。
+- desktop app 传输仍用旧式 COSY 身份（服务端接受）；PAT app 传输使用 WASM 生成的运行时字段。运行时字段由 `scripts/qoder_runtime_fields.mjs` 调用 Qoder auth WASM 生成，需要 Node；这是唯一新增的本地运行时依赖。
 - 应用更新后 `client_id`、头字段或网关端点可能变化；`AppChatBase` 在 `auth/auth.go`，app 头与版本常量集中在 `bridge/bridge.go`，便于对照新版本更新。
 
 ## 9. 复现方法（脱敏）

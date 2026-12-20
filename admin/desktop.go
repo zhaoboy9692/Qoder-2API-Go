@@ -261,6 +261,7 @@ func (a *Admin) handleAccountProfile(w http.ResponseWriter, r *http.Request) {
 	}
 	if err := a.store.UpdateAccountProfile(
 		acc.ID,
+		firstString(info["id"], acc.UID),
 		firstString(info["name"], acc.UserName),
 		firstString(info["nick_name"], firstString(info["nickname"], acc.NickName)),
 		firstString(info["email"], acc.Email),

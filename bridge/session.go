@@ -75,8 +75,44 @@ func (b *OpenAiBridge) bootstrapSession(ctx context.Context) error {
 	name, _ := jt["name"].(string)
 	log.Printf("[bridge] session for %s (%s) [%s] exp=%v userType=%s", name, id, b.Region.Name, exp, userType)
 	b.applyJobToken(jt, userType)
+	b.enablePATAppTransport(ctx, jt)
 	b.bootstrapped.Store(true)
 	return nil
+}
+
+// enablePATAppTransport switches a PAT bridge to the app gateway when the
+// auth WASM helper can produce the app's runtime fields. The job token jt is
+// the app's security_oauth_token; a legacy COSY identity is not accepted at
+// the app endpoint for a job token. Failure keeps the existing legacy
+// transport instead of failing the account.
+func (b *OpenAiBridge) enablePATAppTransport(ctx context.Context, jt map[string]interface{}) {
+	b.appAuthReady.Store(false)
+	if b.Region == nil || b.Region.AppChatBase == "" {
+		return
+	}
+	uid, _ := jt["id"].(string)
+	securityToken, _ := jt["securityOauthToken"].(string)
+	if uid == "" || securityToken == "" {
+		return
+	}
+	info, key, err := auth.GenerateAppRuntimeFields(ctx, uid, securityToken, b.desktopOrgID, nil, true)
+	if err != nil {
+		log.Printf("[bridge] PAT app transport unavailable (%v); keeping legacy transport", err)
+		return
+	}
+	b.mu.Lock()
+	if b.sess == nil {
+		b.mu.Unlock()
+		return
+	}
+	prev := b.sess
+	b.sess = &auth.SessionContext{
+		Info: info, CosyKey: key, Identity: prev.Identity,
+		MachineID: prev.MachineID, MachineToken: prev.MachineToken, MachineType: prev.MachineType,
+	}
+	b.mu.Unlock()
+	b.appAuthReady.Store(true)
+	log.Printf("[bridge] PAT app transport enabled for %s", b.Label())
 }
 
 // bootstrapDesktopSession installs the already-issued access token as both
@@ -518,6 +554,7 @@ func (b *OpenAiBridge) doRenew(ctx context.Context, force bool) error {
 	}
 	id, _ := jt["id"].(string)
 	b.applyJobToken(jt, b.resolveAccountStatus(ctx, id))
+	b.enablePATAppTransport(ctx, jt)
 	return nil
 }
 

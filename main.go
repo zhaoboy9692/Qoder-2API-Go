@@ -323,6 +323,7 @@ func (p *bridgeProvider) bridgeForAccount(acc store.Account) *bridge.OpenAiBridg
 	var b *bridge.OpenAiBridge
 	if acc.AuthMode == store.AuthModeDesktop {
 		b = bridge.NewOpenAiBridgeWithDesktopToken(acc.PAT, acc.RefreshToken, acc.UID, acc.UserName, acc.UserType, acc.MachineID, acc.Email, acc.OrgID, acc.OrgName, acc.TokenExpiresAtMs, auth.RegionByName(acc.Region), n)
+		b.SetOrganizationID(acc.OrgID)
 		accountID := acc.ID
 		b.SetDesktopRefreshHook(func(accessToken, refreshToken string, expiresAtMs, refreshExpiresAtMs int64) {
 			if err := p.store.UpdateDesktopCredentials(accountID, accessToken, refreshToken, expiresAtMs, refreshExpiresAtMs); err != nil {
@@ -331,6 +332,7 @@ func (p *bridgeProvider) bridgeForAccount(acc store.Account) *bridge.OpenAiBridg
 		})
 	} else {
 		b = bridge.NewOpenAiBridgeWithConcurrency(acc.PAT, auth.RegionByName(acc.Region), n)
+		b.SetOrganizationID(acc.OrgID)
 	}
 	b.SetLabel(accountLabel(acc))
 	p.bridges[acc.ID] = b

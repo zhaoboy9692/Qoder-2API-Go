@@ -847,12 +847,15 @@ func (s *Store) UpdateDesktopCredentials(id, accessToken, refreshToken string, e
 // UpdateAccountProfile refreshes the informational Qoder profile fields of an
 // account (desktop or PAT) without touching its credentials. Empty arguments
 // keep the existing value. Used by the panel's profile refresh/backfill path.
-func (s *Store) UpdateAccountProfile(id, userName, nickName, email, orgID, orgName string) error {
+func (s *Store) UpdateAccountProfile(id, uid, userName, nickName, email, orgID, orgName string) error {
 	s.mu.Lock()
 	for i := range s.config.Accounts {
 		acc := &s.config.Accounts[i]
 		if acc.ID != id {
 			continue
+		}
+		if uid != "" {
+			acc.UID = uid
 		}
 		if userName != "" {
 			acc.UserName = userName

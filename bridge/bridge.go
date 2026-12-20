@@ -75,6 +75,7 @@ type OpenAiBridge struct {
 	expireTimeMs  int64
 	refreshedAtMs int64
 	bootstrapped  atomic.Bool
+	appAuthReady  atomic.Bool
 
 	catalogMu    sync.Mutex
 	catalog      *models.ModelCatalog
@@ -234,10 +235,20 @@ const appProtocolVersion = "1.1.112-hotfix.6"
 // transport because their job token needs the app runtime-auth fields rather
 // than the legacy COSY identity.
 func (b *OpenAiBridge) useAppProtocol() bool {
-	if !strings.EqualFold(strings.TrimSpace(os.Getenv("QODER_PROTOCOL")), "legacy") {
-		return b.authMode == "desktop" && b.Region != nil && b.Region.AppChatBase != ""
+	if b.Region == nil || b.Region.AppChatBase == "" || strings.EqualFold(strings.TrimSpace(os.Getenv("QODER_PROTOCOL")), "legacy") {
+		return false
 	}
-	return false
+	return b.authMode == "desktop" || b.appAuthReady.Load()
+}
+
+// SetOrganizationID supplies the Qoder organization id used by the app
+// transport's Cosy-Organization-Id header. Desktop accounts set it in the
+// constructor; PAT accounts get it from the store after login/profile lookup.
+func (b *OpenAiBridge) SetOrganizationID(id string) {
+	if b == nil {
+		return
+	}
+	b.desktopOrgID = strings.TrimSpace(id)
 }
 
 // appProtocolHeaders are the app-only headers from Qoder 0.6.11 that are not
