@@ -34,9 +34,15 @@ import (
 // --- Region Configuration ---
 
 type RegionConfig struct {
-	Name        string
-	AuthBase    string
-	ChatBase    string
+	Name     string
+	AuthBase string
+	ChatBase string
+	// AppChatBase is the gateway origin used by the current Qoder desktop
+	// client (api.qoder.sh for global, gateway.qoder.com.cn for CN). The
+	// desktop protocol uses the same /algo path as ChatBase but requires
+	// app headers plus X-Qoder-Region; keeping it separate preserves the
+	// legacy PAT/CLI transport as a fallback.
+	AppChatBase string
 	OpenAPIBase string
 	// NeedsOpenAPIToken marks regions whose quota API does not accept the
 	// COSY session token. Global (qoder.sh) requires a separate OpenAPI bearer
@@ -49,6 +55,7 @@ var CN = &RegionConfig{
 	Name:        "cn",
 	AuthBase:    "https://gateway.qoder.com.cn",
 	ChatBase:    "https://gateway.qoder.com.cn",
+	AppChatBase: "https://gateway.qoder.com.cn",
 	OpenAPIBase: "https://openapi.qoder.com.cn",
 }
 
@@ -62,6 +69,7 @@ var Global = &RegionConfig{
 	// 国际 PAT 会话建立全 401；改回本组合后国际账号会话/对话/额度全部正常。
 	AuthBase:          "https://center.qoder.sh",
 	ChatBase:          "https://api3.qoder.sh",
+	AppChatBase:       "https://api.qoder.sh",
 	OpenAPIBase:       "https://openapi.qoder.sh",
 	NeedsOpenAPIToken: true,
 }
@@ -98,6 +106,17 @@ func AuthURL(region *RegionConfig, path string) string {
 
 func ChatURL(region *RegionConfig) string {
 	return region.ChatBase + "/algo/api/v2/service/pro/sse/agent_chat_generation?FetchKeys=llm_model_result&AgentId=agent_common&Encode=1"
+}
+
+// AppChatURL returns the Qoder desktop 0.6.11 inference URL. The path matches
+// the legacy chat endpoint; the app protocol difference is the gateway host
+// (api.qoder.sh) and the app Cosy headers, not the path.
+func AppChatURL(region *RegionConfig) string {
+	base := region.AppChatBase
+	if base == "" {
+		base = region.ChatBase
+	}
+	return base + "/algo/api/v2/service/pro/sse/agent_chat_generation?FetchKeys=llm_model_result&AgentId=agent_common&Encode=1"
 }
 
 func ModelListURL(region *RegionConfig) string {
@@ -1127,6 +1146,13 @@ func CallPost(ctx context.Context, sess *SessionContext, fullURL string, jsonBod
 
 func CallGet(ctx context.Context, sess *SessionContext, fullURL string) (map[string]interface{}, error) {
 	return call(ctx, sess, "GET", fullURL, nil, nil)
+}
+
+// CallGetWithHeaders is CallGet with per-request headers. The app-protocol
+// gateway (api.qoder.sh) requires X-Qoder-Region and the app Cosy-* headers,
+// which are not part of the older regional gateway contract.
+func CallGetWithHeaders(ctx context.Context, sess *SessionContext, fullURL string, extraHeaders map[string]string) (map[string]interface{}, error) {
+	return call(ctx, sess, "GET", fullURL, nil, extraHeaders)
 }
 
 func call(ctx context.Context, sess *SessionContext, method, fullURL string, jsonBody map[string]interface{}, extraHeaders map[string]string) (map[string]interface{}, error) {

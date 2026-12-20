@@ -1,8 +1,7 @@
-# Qoder 0.6.7 桌面协议与 Qoder-2API-Go 适配报告
+# Qoder 桌面协议与 Qoder-2API-Go 适配报告（0.6.7 → 0.6.11）
 
 分析日期：2026-12-21（Asia/Shanghai）  
-本机应用：`/Applications/Qoder.app`，`CFBundleShortVersionString = 0.6.7`，构建号 `99684241`，提交 `d35d3dde3267a4dd6b197142e2131d2f022e4c6c`。  
-分析对象还包括应用安装包内置的 `@qoder-ai/qoder-agent-sdk`（包版本 `1.0.62-alpha.30`）与其 worker 常量 `1.1.107-hotfix.5`，以及本机已登录的 Qoder CLI `qodercli 1.1.47`。CLI 只用于取得真实网络样本和已有登录状态；协议结论以实际请求为准。
+本报告起于 Qoder.app **0.6.7**，并在后续 **0.6.11** 更新后补充对比与实测。最初版本：构建号 `99684241`，SDK `1.0.62-alpha.30`，worker `1.1.107-hotfix.5`。当前版本：构建号 `103925002`，提交 `129ce44bd8d15f038b50eeb23099e0a98e9921db`，SDK `1.0.63-alpha.8`，worker `1.1.112-hotfix.6`。Qoder CLI 仍为 `1.1.47`。CLI 只用于 Web 样本和已有登录状态；协议结论以请求与 app 内置 WASM 的结果为准。
 
 > 本报告只记录接口、字段和脱敏样本。访问令牌、刷新令牌、完整 machine token、Cookie 和 API Key 不在仓库中。抓包文件在 `probe/`（已被 `.gitignore` 忽略）。
 
@@ -10,10 +9,12 @@
 
 用户随后把本机 Qoder.app 从 0.6.7 更新到 **0.6.11**（构建 `103925002`，提交 `129ce44bd8d15f038b50eeb23099e0a98e9921db`，内置 SDK `1.0.63-alpha.8`）；Qoder CLI 仍为 1.1.47。复核结果：
 
-- 桌面登录相关的 `/device/selectAccounts`、`/api/v1/deviceToken/poll`、`/api/v1/me/jobToken`、`/api/v1/jobToken/exchange` 仍存在。
-- 内置 worker 仍使用 `api.qoder.sh/qsvr` / `gateway.qoder.com.cn/qsvr`、`withWasmSigning` 和 `/api/v1/deviceToken/poll`。
-- 代理不依赖 Qoder.app 的可执行文件或版本号；它只调用上游 HTTP API。更新后当前账号仍可列出 82 个模型并正常聊天，PAT 账号也仍可用。
-- 因此本次不需要改代理协议代码。若后续上游关闭旧 `/algo` 接口或更改设备登录 client_id，再按第 7 节的 qsvr/更新流程跟进。
+- 登录接口仍存在：`/device/selectAccounts`、`/api/v1/deviceToken/poll`、`/api/v1/me/jobToken`、`/api/v1/jobToken/exchange`；生产设备登录 client_id 仍为 `e883ade2-e6e3-4d6d-adf7-f92ceff5fdcb`。
+- 内置 worker 版本从 `1.1.107-hotfix.5` 升到 `1.1.112-hotfix.6`，SDK 从 `1.0.62-alpha.30` 升到 `1.0.63-alpha.8`；其引用的 auth WASM 与 0.6.7 **完全相同**（SHA-256 `f266b9d218cf549a411910dd7939ea224bdf874dc9d0536c542889ce7de9bf96`，298,161 字节）。
+- 0.6.11 worker 已移除直接拼接旧 `/algo` 聊天请求的代码，改用 `withWasmSigning`/`withWasmInferSigningMeta`；但 `prepareInferRequest` 最终生成的路径仍是 `/algo/api/v2/service/pro/sse/agent_chat_generation`，实际调用域名为 `api.qoder.sh`（global）或 `gateway.qoder.com.cn`（cn），不是 `/qsvr`。global 需要 `X-Qoder-Region: 2`。`/qsvr` 仍出现在 SDK 的区域/Provider 配置里，但当前 Agent worker 的推理请求不走它。
+- app 在请求前用 WASM 的 `generate_runtime_auth_fields` 从 `{uid, security_oauth_token, organization_id, organization_tags, data_policy_agreed}` 生成 `encrypt_user_info`（280 字符）和 `key`（172 字符）；这两个值直接成为 COSY 的 `info` 与 `Cosy-Key`，MD5 签名公式与旧版一致。请求头使用 `Cosy-ClientType: 5`、`Cosy-Version: 1.1.112-hotfix.6`、`Cosy-Business-Product: cli`、`Cosy-Business-Type: agent`、`Cosy-Scene: assistant`、`Cosy-Organization-Id`、`Cosy-Data-Policy: agree`、`X-Model-Key/X-Model-Source`。
+- 代理新增 desktop app 传输层：使用 app 网关域名 + app 头 + 旧式 COSY 身份，`/v1/models` 与聊天均实测成功。当前 desktop 账号默认走 app 传输；PAT 账号仍保留旧 `/algo` 传输（PAT 的 `jt-` 在 app 端点配旧式身份会得到 `403 Signature invalid`，见第 7 节）。
+- app 更新后当前账号仍可列出 82 个模型并正常聊天；完整模型矩阵在 app 传输下重新实测通过。
 
 ## 1. 结论摘要
 
@@ -24,12 +25,13 @@
 - **保留 PAT 模式不动**，新增一个独立的 `desktop` 认证模式。
 - 桌面模式下把 `dt-…` 访问令牌直接放进现有 COSY 会话，不再调用 PAT 的 jobToken 交换。
 - 现有模型目录、OpenAI 请求转换、SSE 转换、账号池和 failover 都可以复用。
-- 当前聊天走的是旧式 `/algo/api/v2/service/pro/sse/agent_chat_generation`，**没有**使用 SDK worker 的 qsvr 接口，也不需要实现 qsvr 的 WASM 请求签名/解密。
-- App 0.6.7 的 SDK worker 确实存在一条更新的 qsvr + WASM 签名链路；它记录在第 7 节，作为上游未来迁移时的参考，不是当前可用链路的必要条件。
+- **desktop/app 账号**优先走 app 传输：Qoder app 实际调用的网关域名（global `api.qoder.sh`）和 app 特有的 COSY 头；模型目录和聊天均已实测通过。app 的 WASM 签名实际仍指向旧 `/algo` 路径，不是 qsvr。
+- **PAT 账号**继续走现有旧传输（`api3.qoder.sh`/`gateway.qoder.com.cn`）。原因是 PAT 换出的 `jt-` 在 app 端点配旧式 COSY 身份会返回 `403 Signature invalid`，需要使用 WASM 生成的 `encrypt_user_info`/`key`；当前 desktop 账号不需要这组字段也能通过，因此先保证 app 登录账号优先，PAT 保持兼容。
+- 第 7 节记录了 app 0.6.11 的真实 WASM 结果与两条链路的差异；之前的“qsvr 是当前推理 base”说法已按实测修正。
 
 完整验证结果：
 
-- 真实账号（Teams/Alibaba）通过桌面访问令牌完成模型列表、流式与非流式对话。
+- 真实账号（Teams/Alibaba）通过桌面访问令牌 + app 传输完成模型列表、流式与非流式对话。
 - 目录中 **82 个可寻址模型全部通过**：18 个 `byok_enterprise`（企业专属，`mode-*`）+ 64 个 `byok_teams`（团队 BYOK，使用 `团队/` 前缀暴露）。详见 `docs/qoder-desktop-model-matrix.md`。
 - 测试没有使用 PAT，账号余额/额度接口也使用同一访问令牌查询成功。
 
@@ -150,7 +152,8 @@ CLI 1.1.47 的模型列表/聊天请求还带有：
 - `Cosy-Data-Policy`
 - `Cosy-MachineOS`
 
-本仓库当前实现只发送其中较基础的字段，且 `cosy-version` 仍是 `0.1.43`（CLI 为 `1.1.47`，桌面应用壳层为 `1.0.0`）。用真实 `dt-…` 令牌实测，这个精简头集合 + COSY Bearer 已经能成功访问模型列表和聊天。也就是说这些额外头不是当前旧网关路径的硬性门槛。
+旧 PAT 链路只发送基础头、`cosy-version=0.1.43`。desktop app 传输层现在会发送上表中的 app 头：
+`Cosy-ClientType=5`、`Cosy-Version=1.1.112-hotfix.6`、`Cosy-Business-Product=cli`、`Cosy-Business-Type=agent`、`Cosy-Scene=assistant`、`Cosy-Organization-Id`、`Cosy-Data-Policy=agree`、`X-Qoder-Region=2`（global）以及 `X-Model-Key/X-Model-Source`。实测 app 网关（`api.qoder.sh`）需要 `X-Qoder-Region: 2`，否则返回 `Region Not Found`。
 
 ### 3.4 角色与来源字段
 
@@ -233,27 +236,53 @@ POST /algo/api/v2/service/pro/sse/agent_chat_generation
 - 本仓库聊天链路复用了 CLI 的 machine_id 和设备字段，模型列表、聊天、账号状态查询均成功；`runtime-info` 仍保留给签到等对设备头更敏感的接口。
 - 桌面登录的 `machine_id` 由本地生成并随账号持久化，后续聊天使用同一个 ID。没有把随机值伪装成 SGSDK 的 machineToken。
 
-## 7. App 0.6.7 工作进程中的 qsvr/WASM 链路
+## 7. App 0.6.11 工作进程：真实 WASM 协议与 qsvr 的区别
 
-这一节来自安装包静态分析，当前 Go 适配没有使用；用于上游迁移时定位。
+这一节以 0.6.11 的 worker `1.1.112-hotfix.6` 为准，使用安装包内 auth WASM 的实际调用结果验证。该 WASM 与 0.6.7 完全相同。
 
-- SDK worker 的网关基准：
-  - global：`https://api.qoder.sh/qsvr`
-  - cn：`https://gateway.qoder.com.cn/qsvr`
-  - OpenAPI：global `https://api.qoder.sh`，cn `https://gateway.qoder.com.cn`
-- 模型目录与推理端点通过 `/jarv/api/v1/endpoints/public/encoded` 等发现接口获取；推理请求发往名为 `inference` 的端点，POST 根路径 `/`，使用 SSE。
-- 请求会标记 `withWasmSigning` / `withWasmInferSigningMeta`，由 `qoder_auth_wasm_bg.wasm` 的 `QoderContext.prepareRequest` / `prepareInferRequest` 生成 URL、头部和请求体；响应可能由 `decrypt_server_response` 解密。
-- 安装包内 worker 的运行时常量是 `1.1.107-hotfix.5`；它与本机 CLI 1.1.47 的 `/algo` 路径不同，但当前真实账号的 `/algo` 路径仍可用。
-- WASM 模块可从 worker 的 `runtime.module.probe` 逐字节取出（本次提取的静态样本约为 298 KB），签名模块的导出包括 `qodercontext_prepareRequest`、`qodercontext_prepareInferRequest`、`decrypt_server_response` 等。
+### 7.1 真实推理请求
 
-如果未来 Qoder 关闭 `/algo` 兼容接口，需要追加一个 qsvr bridge 并复用同一个签名/加密模块；在此之前，现有实现优先保证兼容和可维护性，不引入冗余的 WASM 依赖。
+- 从 worker 中提取 `qoder_auth_wasm_bg.wasm`（298,161 字节），与 0.6.7 的 SHA-256 完全一致。
+- `generate_runtime_auth_fields` 的输入是：
+
+  ```json
+  {"uid":"…","security_oauth_token":"…","organization_id":"…","organization_tags":[],"data_policy_agreed":true}
+  ```
+
+  输出为 `encrypt_user_info`（本次 280 字符）和 `key`（172 字符）。
+- `QoderContext.prepareInferRequest("inference", bodyJson, modelKey, modelSource)` 返回：
+  - URL：`inference/algo/api/v2/service/pro/sse/agent_chat_generation?FetchKeys=llm_model_result&AgentId=agent_common&Encode=1`，即旧聊天路径加端点类型前缀；
+  - body：仍是旧的 Qoder 自定义 Base64 编码请求体；
+  - headers：实际的 COSY 头，其中 `info=encrypt_user_info`、`Cosy-Key=key`，`Authorization` 的 MD5 公式与旧 Go 实现完全一致（实测 `md5(payloadB64 + "\n" + key + "\n" + date + "\n" + body + "\n" + pathWithoutAlgo)` 与 WASM 输出逐字符相等）。
+- SDK 的端点映射 `api.qoder.sh`（global）/`gateway.qoder.com.cn`（cn）与 `X-Qoder-Region: 2` 一起，组成最终请求：
+  `https://api.qoder.sh/algo/api/v2/service/pro/sse/agent_chat_generation?...`。
+- 响应 SSE 是包裹格式：`data:{"headers":{...},"body":"<OpenAI chunk string>","statusCodeValue":200,"statusCode":"OK"}`；现有 `transform.ExtractDelta` 已支持解包，因此不需要改 SSE 转换层。
+- 端点映射中的 `gatewayBaseUrl` 确实是 `https://api.qoder.sh/qsvr` / `https://gateway.qoder.com.cn/qsvr`，但 0.6.11 worker 的推理调用走 `inference` 端点映射，即 `api.qoder.sh`，并未发往 `/qsvr`。
+
+### 7.2 与旧 CLI / PAT 链路的差异
+
+| 项目 | 旧 CLI 1.1.47 / PAT 传输 | App 0.6.11 / desktop 传输 |
+| --- | --- | --- |
+| 推理 host | `api2.qoder.sh` / `api3.qoder.sh` / `gateway.qoder.com.cn` | `api.qoder.sh`（global）/ `gateway.qoder.com.cn`（cn） |
+| 路由头 | 旧接口不需要 | `X-Qoder-Region: 2`（global） |
+| COSY 身份 | 旧 `authPayloadStruct`（name/aid/uid/org/user_type/security_oauth_token/refresh_token） | WASM `encrypt_user_info` + `key` |
+| 请求头 | clienttype=5，cosy-version=0.1.43，基础头 | clienttype=5，cosy-version=1.1.112-hotfix.6，business/scene/org/model 头 |
+| App 参数 | 无 | `X-Model-Key`、`X-Model-Source`、`Cosy-Organization-Id`、`Cosy-Scene` |
+| 响应 | OpenAI style SSE | 外层 `{headers,body,statusCode}` 包裹 SSE（旧转换层已兼容） |
+| 登录与 token | PAT → `/api/v1/jobToken/exchange`；device token 直接使用 | 设备访问 `dt-…`、device poll 与之前相同 |
+
+实测：
+- 使用 desktop 的 `dt-…` 时，app 端点接受旧式 COSY 身份与 app 头（`api.qoder.sh` + `X-Qoder-Region: 2`）。
+- 使用 PAT 换出的 `jt-…` 时，app 端点拒绝旧式 COSY 身份（`HTTP 401 403 Signature invalid`）；app 需要先对 `jt-…` 生成 `encrypt_user_info`/`key`。这解释了为什么 PAT 暂时继续走旧传输，而 desktop 账号可以使用 app 传输。
+
+如果之后要让 PAT 也走 app 端点，需要把 `generate_runtime_auth_fields` 对 job token 的结果持久化到账号，并在签名时使用它；当前代理没有引入 Node/WASM 运行时依赖，以免破坏单文件部署。
 
 ## 8. 适配改动
 
 本次在 Qoder-2API-Go 中新增：
 
 - `auth/desktop.go`：设备登录 URL/PKCE、轮询、刷新、userinfo/status 查询。
-- `bridge/bridge.go`、`bridge/session.go`：`desktop` 认证模式；直接用 `dt-…` 构建 COSY 会话，新增刷新令牌 hook 和持久化接口。
+- `bridge/bridge.go`、`bridge/session.go`：`desktop` 认证模式；直接用 `dt-…` 构建 COSY 会话，新增刷新令牌 hook、持久化接口，以及 desktop 账号的 app 传输层（`AppChatBase`、app 请求头、app 模型列表）。
 - `store/store.go`：账号的 `auth_mode`、UID、用户名、user_type、refresh token、machine_id、令牌过期时间；按 UID/区域 upsert 和 token 轮换更新。
 - `admin/admin.go`、`admin/desktop.go`：登录 start/poll/cancel；管理面板“Qoder 登录”入口；账号视图展示登录方式/用户/令牌过期时间；保留 PAT 添加。
 - `models/models.go`：`byok_teams` 场景的解析和 `团队/` 前缀；同名模型用 key 后缀区分。
@@ -262,9 +291,11 @@ POST /algo/api/v2/service/pro/sse/agent_chat_generation
 兼容性边界：
 
 - 旧 PAT 账号不做数据迁移，`auth_mode` 缺省按 PAT 处理。
-- 旧聊天传输、模型映射、OpenAI 参数透传、SSE 转换、账号池、日志脱敏全部复用。
+- 旧聊天传输、模型映射、OpenAI 参数透传、SSE 转换、账号池、日志脱敏全部复用；SSE 转换层本来就支持 app 的 `{headers,body,statusCode}` 包裹。
+- desktop 账号默认 preferred app transport；PAT 账号保持旧传输。app transport 使用 `api.qoder.sh`/`gateway.qoder.com.cn` 和 app 头，不使用 `/qsvr`。
 - 桌面模式的账号检测、令牌刷新和完整浏览器登录均已实测成功：浏览器授权 → `/api/v1/deviceToken/poll` → 账号池更新 → 82 个模型可用。刷新通过强制过期触发，轮换后的令牌已写回账号池。
-- 应用更新后 `client_id`、头字段或网关端点可能变化；相关常量集中在 `auth/desktop.go`，便于对照新版本更新。
+- app 传输当前用旧式 COSY 身份在 desktop `dt-…` 上验证通过；`generate_runtime_auth_fields` 的精确 WASM 输出版本与 `Cosy-ClientType=5`/`Cosy-Version=1.1.112-hotfix.6` 已记录，但 Go 尚未复制该 AES-GCM 运行时字段生成。
+- 应用更新后 `client_id`、头字段或网关端点可能变化；`AppChatBase` 在 `auth/auth.go`，app 头与版本常量集中在 `bridge/bridge.go`，便于对照新版本更新。
 
 ## 9. 复现方法（脱敏）
 

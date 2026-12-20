@@ -259,6 +259,12 @@ func (b *OpenAiBridge) HandleChat(ctx context.Context, w http.ResponseWriter, re
 	if body.ModelConfig.Source == "" {
 		extraHeaders["x-model-source"] = "system"
 	}
+	if b.useAppProtocol() {
+		url = auth.AppChatURL(b.Region)
+		for k, v := range b.appProtocolHeaders() {
+			extraHeaders[k] = v
+		}
+	}
 
 	reqID := "chatcmpl-" + uuid.New().String()[:24]
 	created := time.Now().Unix()

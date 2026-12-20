@@ -598,7 +598,13 @@ func (b *OpenAiBridge) GetCatalog(ctx context.Context) *models.ModelCatalog {
 	var fetched *models.ModelCatalog
 	err := b.EnsureFreshSession(fetchCtx)
 	if err == nil {
-		raw, err := auth.FetchModelCatalog(fetchCtx, b.currentSess(), b.Region)
+		var raw map[string]interface{}
+		var err error
+		if b.useAppProtocol() {
+			raw, err = auth.CallGetWithHeaders(fetchCtx, b.currentSess(), b.Region.AppChatBase+"/algo/api/v2/model/list?Encode=1", b.appProtocolHeaders())
+		} else {
+			raw, err = auth.FetchModelCatalog(fetchCtx, b.currentSess(), b.Region)
+		}
 		if err == nil {
 			fetched = models.ExtractCatalog(raw)
 			if fetched != nil {

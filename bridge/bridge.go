@@ -222,6 +222,44 @@ func (b *OpenAiBridge) SetDesktopRefreshHook(fn func(accessToken, refreshToken s
 	b.mu.Unlock()
 }
 
+// App protocol constants observed in Qoder.app 0.6.11 (worker
+// 1.1.112-hotfix.6). The auth WASM and signer are unchanged from 0.6.7; the
+// desktop worker uses api.qoder.sh with these Cosy headers and an X-Qoder-Region
+// routing header. Keep this in one place for the next app update.
+const appProtocolVersion = "1.1.112-hotfix.6"
+
+// useAppProtocol reports whether this bridge should use the desktop app
+// transport. Desktop accounts use it by default; PAT accounts keep the legacy
+// transport because their job token needs the app runtime-auth fields rather
+// than the legacy COSY identity.
+func (b *OpenAiBridge) useAppProtocol() bool {
+	return b.authMode == "desktop" && b.Region != nil && b.Region.AppChatBase != ""
+}
+
+// appProtocolHeaders are the app-only headers from Qoder 0.6.11 that are not
+// emitted by the legacy Go COSY client. They override the legacy defaults in
+// OpenStreamLines/CallGetWithHeaders.
+func (b *OpenAiBridge) appProtocolHeaders() map[string]string {
+	h := map[string]string{
+		"cosy-clienttype":       "5",
+		"cosy-version":          appProtocolVersion,
+		"cosy-business-product": "cli",
+		"cosy-business-type":    "agent",
+		"cosy-scene":            "assistant",
+		"cosy-data-policy":      "agree",
+		"login-version":         "v2",
+	}
+	if b.desktopOrgID != "" {
+		h["cosy-organization-id"] = b.desktopOrgID
+	}
+	// api.qoder.sh serves multiple regions; the app maps global to 2. The CN
+	// gateway.qoder.com.cn origin selects its region without this header.
+	if b.Region.Name == "global" {
+		h["x-qoder-region"] = "2"
+	}
+	return h
+}
+
 // maxUpstreamConcurrency returns the per-PAT limit on concurrent upstream
 // chat requests. The Qoder gateway enforces a strict per-account admission
 // window per model and rejects excess requests with business code 10605

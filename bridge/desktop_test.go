@@ -30,3 +30,30 @@ func TestDesktopBridgeBootstrapsWithoutJobTokenExchange(t *testing.T) {
 		t.Fatalf("unexpected machine identity: id=%q token=%q type=%q", sess.MachineID, sess.MachineToken, sess.MachineType)
 	}
 }
+
+func TestDesktopBridgeSelectsAppProtocol(t *testing.T) {
+	b := NewOpenAiBridgeWithDesktopToken("dt-test", "drt-test", "uid-1", "tester", "teams", "machine-1", "", "org-1", "", 0, auth.Global, 1)
+	if !b.useAppProtocol() {
+		t.Fatal("desktop bridge should use the app protocol")
+	}
+	h := b.appProtocolHeaders()
+	want := map[string]string{
+		"cosy-clienttype":       "5",
+		"cosy-version":          appProtocolVersion,
+		"cosy-business-product": "cli",
+		"cosy-business-type":    "agent",
+		"cosy-scene":            "assistant",
+		"cosy-data-policy":      "agree",
+		"x-qoder-region":        "2",
+		"cosy-organization-id":  "org-1",
+	}
+	for k, v := range want {
+		if h[k] != v {
+			t.Errorf("header %s = %q, want %q", k, h[k], v)
+		}
+	}
+	pat := NewOpenAiBridge("pt-test", auth.Global)
+	if pat.useAppProtocol() {
+		t.Fatal("legacy PAT bridge must not use the desktop app protocol")
+	}
+}
