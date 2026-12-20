@@ -6,6 +6,15 @@
 
 > 本报告只记录接口、字段和脱敏样本。访问令牌、刷新令牌、完整 machine token、Cookie 和 API Key 不在仓库中。抓包文件在 `probe/`（已被 `.gitignore` 忽略）。
 
+## 0. 版本更新复核（2026-12-21）
+
+用户随后把本机 Qoder.app 从 0.6.7 更新到 **0.6.11**（构建 `103925002`，提交 `129ce44bd8d15f038b50eeb23099e0a98e9921db`，内置 SDK `1.0.63-alpha.8`）；Qoder CLI 仍为 1.1.47。复核结果：
+
+- 桌面登录相关的 `/device/selectAccounts`、`/api/v1/deviceToken/poll`、`/api/v1/me/jobToken`、`/api/v1/jobToken/exchange` 仍存在。
+- 内置 worker 仍使用 `api.qoder.sh/qsvr` / `gateway.qoder.com.cn/qsvr`、`withWasmSigning` 和 `/api/v1/deviceToken/poll`。
+- 代理不依赖 Qoder.app 的可执行文件或版本号；它只调用上游 HTTP API。更新后当前账号仍可列出 82 个模型并正常聊天，PAT 账号也仍可用。
+- 因此本次不需要改代理协议代码。若后续上游关闭旧 `/algo` 接口或更改设备登录 client_id，再按第 7 节的 qsvr/更新流程跟进。
+
 ## 1. 结论摘要
 
 **可以适配，但不是把 App 的 token 粘贴进 PAT 字段就能用。** 当前 Qoder-2API-Go 只有 PAT → jobToken 一条登录路径；Qoder 0.6.7 桌面登录返回的是设备访问令牌（`dt-…`）。不过，实测表明这个 `dt-…` 令牌可以直接作为 COSY 的 `security_oauth_token` 使用，现有 `/algo/api/v2/...` 网关接口仍然接受它。
