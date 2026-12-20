@@ -120,6 +120,7 @@ func (a *Admin) handleDesktopLoginPoll(w http.ResponseWriter, r *http.Request) {
 	}
 	uid := firstString(info["id"], tok.UID)
 	name := firstString(info["name"], tok.UserName)
+	nickName := firstString(info["nick_name"], firstString(info["nickname"], ""))
 	if uid == "" {
 		writeJSON(w, 502, map[string]string{"status": "error", "error": "Qoder 登录未返回用户 ID"})
 		return
@@ -133,7 +134,7 @@ func (a *Admin) handleDesktopLoginPoll(w http.ResponseWriter, r *http.Request) {
 	}
 	acc, err := a.store.UpsertDesktopAccount(store.DesktopAccountInput{
 		AccessToken: tok.AccessToken, RefreshToken: tok.RefreshToken,
-		UID: uid, UserName: name, UserType: userType, Email: email,
+		UID: uid, UserName: name, NickName: nickName, UserType: userType, Email: email,
 		OrgID: orgID, OrgName: orgName, MachineID: attempt.machineID,
 		TokenExpiresAtMs: tok.ExpiresAtMs, RefreshExpiresAtMs: tok.RefreshAtMs,
 		Region: attempt.region,
@@ -181,12 +182,13 @@ func firstString(v interface{}, fallback string) string {
 // It fills UID/userType through the official userinfo/status endpoints when the
 // caller did not provide them. handleAccounts uses it; the browser login path
 // remains the default.
-func (a *Admin) importDesktopAccount(ctx context.Context, accessToken, refreshToken, uid, userName, userType, email, orgID, orgName, machineID, regionName, note string, expiresAtMs int64) (*store.Account, error) {
+func (a *Admin) importDesktopAccount(ctx context.Context, accessToken, refreshToken, uid, userName, nickName, userType, email, orgID, orgName, machineID, regionName, note string, expiresAtMs int64) (*store.Account, error) {
 	region := auth.RegionByName(regionName)
-	if uid == "" || userType == "" {
+	if uid == "" || userType == "" || nickName == "" || email == "" {
 		if info, err := auth.FetchDesktopUserInfo(ctx, region, accessToken); err == nil {
 			uid = firstString(info["id"], uid)
 			userName = firstString(info["name"], userName)
+			nickName = firstString(info["nick_name"], firstString(info["nickname"], nickName))
 			email = firstString(info["email"], email)
 			orgID = firstString(info["organization_id"], orgID)
 			orgName = firstString(info["organization_name"], orgName)
@@ -201,8 +203,61 @@ func (a *Admin) importDesktopAccount(ctx context.Context, accessToken, refreshTo
 		machineID = uuid.NewString()
 	}
 	return a.store.UpsertDesktopAccount(store.DesktopAccountInput{
-		AccessToken: accessToken, RefreshToken: refreshToken, UID: uid, UserName: userName,
+		AccessToken: accessToken, RefreshToken: refreshToken, UID: uid, UserName: userName, NickName: nickName,
 		UserType: userType, Email: email, OrgID: orgID, OrgName: orgName, MachineID: machineID,
 		Region: regionName, Note: note, TokenExpiresAtMs: expiresAtMs,
 	})
+}
+
+// handleAccountProfile refreshes the display-only Qoder profile fields (nickname,
+// email, organization) from the official userinfo endpoint. It is used by the
+// panel to backfill accounts created before nickname/email were stored.
+//
+// POST /admin/api/accounts/profile {"id":"<account-id>"}
+func (a *Admin) handleAccountProfile(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeJSONError(w, 405, "方法不允许")
+		return
+	}
+	var body struct {
+		ID string `json:"id"`
+	}
+	if err := readJSON(w, r, &body); err != nil {
+		writeJSONError(w, 400, "请求格式错误")
+		return
+	}
+	acc, ok := a.store.GetAccount(body.ID)
+	if !ok {
+		writeJSONError(w, 404, "账号不存在")
+		return
+	}
+	if acc.AuthMode != store.AuthModeDesktop {
+		writeJSONError(w, 400, "只有 Qoder 登录账号支持刷新资料")
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 20*time.Second)
+	defer cancel()
+	info, err := auth.FetchDesktopUserInfo(ctx, auth.RegionByName(acc.Region), acc.PAT)
+	if err != nil {
+		writeJSONError(w, 502, "无法读取 Qoder 用户资料")
+		return
+	}
+	if err := a.store.UpdateDesktopProfile(
+		acc.ID,
+		firstString(info["name"], acc.UserName),
+		firstString(info["nick_name"], firstString(info["nickname"], acc.NickName)),
+		firstString(info["email"], acc.Email),
+		firstString(info["organization_id"], acc.OrgID),
+		firstString(info["organization_name"], acc.OrgName),
+	); err != nil {
+		writeJSONError(w, 500, err.Error())
+		return
+	}
+	updated, ok := a.store.GetAccount(acc.ID)
+	if !ok {
+		writeJSONError(w, 404, "账号不存在")
+		return
+	}
+	views := accountViews([]store.Account{updated}, a.store.GetActiveAccountID(), a.accountRuntime)
+	writeJSON(w, 200, views[0])
 }

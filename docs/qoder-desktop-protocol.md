@@ -63,7 +63,7 @@ GET /api/v1/deviceToken/poll?nonce=...&verifier=...&challenge_method=S256
 
 | 接口 | 结果 |
 | --- | --- |
-| `GET /api/v1/userinfo`（OpenAPI，`Authorization: Bearer dt-…`） | 返回 id/name/email/org 等身份字段 |
+| `GET /api/v1/userinfo`（OpenAPI，`Authorization: Bearer dt-…`） | 返回 id/name/nick_name/email/org 等身份字段；账号池展示 `nick_name` 与 email |
 | `GET /api/v3/user/status`（`Authorization: Bearer dt-…`） | 返回 `userType=teams`、`plan=PLAN_TIER_TEAM`、`orgName=Alibaba` 等 |
 | `GET /algo/api/v2/model/list?Encode=1`（COSY） | 200，返回 13 个 scene |
 | `POST /algo/api/v2/service/pro/sse/agent_chat_generation?...`（COSY） | 200，正常 SSE 输出 |

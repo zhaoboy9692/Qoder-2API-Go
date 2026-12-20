@@ -378,7 +378,10 @@ func (p *bridgeProvider) invalidateAccountCache(accountID string) {
 func accountLabel(acc store.Account) string {
 	name := acc.Note
 	if name == "" && acc.AuthMode == store.AuthModeDesktop {
-		name = acc.UserName
+		name = acc.NickName
+		if name == "" {
+			name = acc.UserName
+		}
 		if name == "" {
 			name = acc.UID
 		}

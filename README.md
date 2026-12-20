@@ -193,7 +193,7 @@ scripts/service.sh update     # 重新构建二进制并重启
 2. 选择账号区域（国际版 / 国内版），在打开的 Qoder 官方页面完成登录。
 3. 登录授权完成后，服务端自动把桌面访问令牌加入账号池；也可以继续用原来的「添加账号」填写 PAT。
 
-服务端只保存令牌，不下发给浏览器。桌面账号使用 Qoder 官方设备登录返回的 `dt-…` 访问令牌，直接作为 COSY 会话的 security token，不再做 PAT 的 jobToken 交换；刷新令牌由后台自动轮换并持久化。对应的 JSON 接口是：
+服务端只保存令牌，不下发给浏览器。账号池会展示 Qoder 的昵称和邮箱（从官方 `/api/v1/userinfo` 获取，旧账号首次打开账号页时会自动补齐）。桌面账号使用 Qoder 官方设备登录返回的 `dt-…` 访问令牌，直接作为 COSY 会话的 security token，不再做 PAT 的 jobToken 交换；刷新令牌由后台自动轮换并持久化。对应的 JSON 接口是：
 
 - `POST /admin/api/accounts/login/start` `{ "region": "global" | "cn" }`
 - `GET /admin/api/accounts/login/poll?id=…`

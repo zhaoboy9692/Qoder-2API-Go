@@ -132,6 +132,7 @@ func (a *Admin) RegisterRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("/admin/api/pat", a.requireAuth(a.handlePAT))
 	mux.HandleFunc("/admin/api/accounts", a.requireAuth(a.handleAccounts))
 	mux.HandleFunc("/admin/api/accounts/token", a.requireAuth(a.handleAccountToken))
+	mux.HandleFunc("/admin/api/accounts/profile", a.requireAuth(a.handleAccountProfile))
 	mux.HandleFunc("/admin/api/accounts/login/start", a.requireAuth(a.handleDesktopLoginStart))
 	mux.HandleFunc("/admin/api/accounts/login/poll", a.requireAuth(a.handleDesktopLoginPoll))
 	mux.HandleFunc("/admin/api/accounts/login/cancel", a.requireAuth(a.handleDesktopLoginCancel))
@@ -786,6 +787,7 @@ type accountView struct {
 	AuthMode         string                 `json:"auth_mode,omitempty"`
 	UID              string                 `json:"uid,omitempty"`
 	UserName         string                 `json:"user_name,omitempty"`
+	NickName         string                 `json:"nick_name,omitempty"`
 	UserType         string                 `json:"user_type,omitempty"`
 	Email            string                 `json:"email,omitempty"`
 	OrgName          string                 `json:"org_name,omitempty"`
@@ -841,6 +843,7 @@ func accountViewsWithLive(accounts []store.Account, activeID string, runtime Acc
 			AuthMode:          accountAuthMode(acc),
 			UID:               acc.UID,
 			UserName:          acc.UserName,
+			NickName:          acc.NickName,
 			UserType:          acc.UserType,
 			Email:             acc.Email,
 			OrgName:           acc.OrgName,
@@ -885,6 +888,7 @@ func (a *Admin) handleAccounts(w http.ResponseWriter, r *http.Request) {
 			RefreshToken     string `json:"refresh_token"`
 			UID              string `json:"uid"`
 			UserName         string `json:"user_name"`
+			NickName         string `json:"nick_name"`
 			UserType         string `json:"user_type"`
 			Email            string `json:"email"`
 			OrgID            string `json:"org_id"`
@@ -909,7 +913,7 @@ func (a *Admin) handleAccounts(w http.ResponseWriter, r *http.Request) {
 				writeJSONError(w, 400, "缺少 Qoder 访问令牌")
 				return
 			}
-			entry, err := a.importDesktopAccount(r.Context(), accessToken, body.RefreshToken, body.UID, body.UserName, body.UserType, body.Email, body.OrgID, body.OrgName, body.MachineID, body.Region, body.Note, body.TokenExpiresAtMs)
+			entry, err := a.importDesktopAccount(r.Context(), accessToken, body.RefreshToken, body.UID, body.UserName, body.NickName, body.UserType, body.Email, body.OrgID, body.OrgName, body.MachineID, body.Region, body.Note, body.TokenExpiresAtMs)
 			if err != nil {
 				writeJSONError(w, 502, err.Error())
 				return

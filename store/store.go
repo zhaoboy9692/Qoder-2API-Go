@@ -89,6 +89,7 @@ type Account struct {
 	// the COSY session; the rest are informational and used by the panel.
 	UID                string `json:"uid,omitempty"`
 	UserName           string `json:"user_name,omitempty"`
+	NickName           string `json:"nick_name,omitempty"`
 	UserType           string `json:"user_type,omitempty"`
 	Email              string `json:"email,omitempty"`
 	OrgID              string `json:"org_id,omitempty"`
@@ -729,6 +730,7 @@ type DesktopAccountInput struct {
 	RefreshToken       string
 	UID                string
 	UserName           string
+	NickName           string
 	UserType           string
 	Email              string
 	OrgID              string
@@ -765,6 +767,9 @@ func (s *Store) UpsertDesktopAccount(in DesktopAccountInput) (*Account, error) {
 			acc.PAT = in.AccessToken
 			acc.RefreshToken = in.RefreshToken
 			acc.UserName = in.UserName
+			if in.NickName != "" {
+				acc.NickName = in.NickName
+			}
 			acc.UserType = userType
 			acc.Email = in.Email
 			acc.OrgID = in.OrgID
@@ -791,7 +796,7 @@ func (s *Store) UpsertDesktopAccount(in DesktopAccountInput) (*Account, error) {
 	id := GenerateIDMust()
 	entry := Account{
 		ID: id, PAT: in.AccessToken, Note: in.Note, Region: region,
-		AuthMode: AuthModeDesktop, UID: in.UID, UserName: in.UserName,
+		AuthMode: AuthModeDesktop, UID: in.UID, UserName: in.UserName, NickName: in.NickName,
 		UserType: userType, Email: in.Email, OrgID: in.OrgID, OrgName: in.OrgName,
 		MachineID: in.MachineID, RefreshToken: in.RefreshToken,
 		TokenExpiresAtMs: in.TokenExpiresAtMs, RefreshExpiresAtMs: in.RefreshExpiresAtMs,
@@ -830,6 +835,39 @@ func (s *Store) UpdateDesktopCredentials(id, accessToken, refreshToken string, e
 		}
 		if s.config.ActiveAccountID == id {
 			s.config.PAT = acc.PAT
+		}
+		err := s.saveLocked()
+		s.mu.Unlock()
+		return err
+	}
+	s.mu.Unlock()
+	return fmt.Errorf("desktop account not found")
+}
+
+// UpdateDesktopProfile refreshes the informational Qoder profile fields of a
+// desktop account without touching its credentials. Empty arguments keep the
+// existing value. Used by the panel's profile refresh/backfill path.
+func (s *Store) UpdateDesktopProfile(id, userName, nickName, email, orgID, orgName string) error {
+	s.mu.Lock()
+	for i := range s.config.Accounts {
+		acc := &s.config.Accounts[i]
+		if acc.ID != id || acc.AuthMode != AuthModeDesktop {
+			continue
+		}
+		if userName != "" {
+			acc.UserName = userName
+		}
+		if nickName != "" {
+			acc.NickName = nickName
+		}
+		if email != "" {
+			acc.Email = email
+		}
+		if orgID != "" {
+			acc.OrgID = orgID
+		}
+		if orgName != "" {
+			acc.OrgName = orgName
 		}
 		err := s.saveLocked()
 		s.mu.Unlock()

@@ -24,7 +24,7 @@
           </div>
           <div class="table-wrap" x-show="accounts.length">
             <table>
-              <thead><tr><th>令牌</th><th>备注</th><th>剩余额度</th><th>权重</th><th>请求数</th><th>在途</th><th>状态</th><th>检测时间</th><th></th></tr></thead>
+              <thead><tr><th>令牌</th><th>账号</th><th>备注</th><th>剩余额度</th><th>权重</th><th>请求数</th><th>在途</th><th>状态</th><th>检测时间</th><th></th></tr></thead>
               <tbody>
                 <template x-for="acc in accounts" :key="acc.id">
                   <tr>
@@ -36,6 +36,10 @@
                       <span class="badge badge-muted" x-show="acc.auth_mode==='desktop'">Qoder 登录</span>
                       <span class="badge badge-ok" x-show="acc.active">主账号</span>
                       <span class="badge badge-muted" x-show="acc.disabled">已停用</span>
+                    </td>
+                    <td>
+                      <div style="font-weight:600" x-text="acc.nick_name || acc.user_name || '—'"></div>
+                      <div class="muted-xs" x-text="acc.email || ''"></div>
                     </td>
                     <td x-text="acc.note || '—'"></td>
                     <td x-text="accountQuota(acc)"></td>
