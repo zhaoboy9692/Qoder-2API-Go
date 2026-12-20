@@ -31,9 +31,9 @@
 
 完整验证结果：
 
-- 真实账号（Teams/Alibaba）通过桌面访问令牌 + app 传输完成模型列表、流式与非流式对话。
+- 真实账号（Teams/Alibaba）分别用 **desktop 访问令牌** 和 **PAT → jobToken + WASM 运行时字段** 两条 app 传输完成模型列表、流式与非流式对话；最终 82 模型矩阵记录的是 PAT app 传输，desktop app 传输同样全量通过。
 - 目录中 **82 个可寻址模型全部通过**：18 个 `byok_enterprise`（企业专属，`mode-*`）+ 64 个 `byok_teams`（团队 BYOK，使用 `团队/` 前缀暴露）。详见 `docs/qoder-desktop-model-matrix.md`。
-- 测试没有使用 PAT，账号余额/额度接口也使用同一访问令牌查询成功。
+- 图片输入（`image_url` data URL）已在 PAT app 传输上实测识别成功；普通文件不是 OpenAI Chat 的原生附件类型，需放进文本消息或作为图片输入。
 
 ## 2. 登录协议
 
@@ -281,7 +281,8 @@ POST /algo/api/v2/service/pro/sse/agent_chat_generation
 本次在 Qoder-2API-Go 中新增：
 
 - `auth/desktop.go`：设备登录 URL/PKCE、轮询、刷新、userinfo/status 查询。
-- `bridge/bridge.go`、`bridge/session.go`：`desktop` 认证模式；直接用 `dt-…` 构建 COSY 会话，新增刷新令牌 hook、持久化接口，以及 desktop 账号的 app 传输层（`AppChatBase`、app 请求头、app 模型列表）。
+- `auth/app_runtime.go`、`scripts/qoder_runtime_fields.mjs`：通过本机 Node + Qoder auth WASM 为 PAT jobToken 生成 app 运行时 `encrypt_user_info`/`key`，失败时自动退回旧传输。
+- `bridge/bridge.go`、`bridge/session.go`：`desktop` 认证模式；直接用 `dt-…` 构建 COSY 会话，新增刷新令牌 hook、持久化接口，以及 desktop/PAT 账号的 app 传输层（`AppChatBase`、app 请求头、app 模型列表）。
 - `store/store.go`：账号的 `auth_mode`、UID、用户名、user_type、refresh token、machine_id、令牌过期时间；按 UID/区域 upsert 和 token 轮换更新。
 - `admin/admin.go`、`admin/desktop.go`：登录 start/poll/cancel；管理面板“Qoder 登录”入口；账号视图展示登录方式/用户/令牌过期时间；保留 PAT 添加。
 - `models/models.go`：`byok_teams` 场景的解析和 `团队/` 前缀；同名模型用 key 后缀区分。
