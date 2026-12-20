@@ -59,6 +59,7 @@ const unknownExpiryTTL = 30 * time.Minute
 func (b *OpenAiBridge) bootstrapSession(ctx context.Context) error {
 	if b.authMode == "desktop" {
 		b.bootstrapDesktopSession()
+		b.enableDesktopAppRuntime(ctx)
 		return nil
 	}
 	jt, err := auth.ExchangeJobToken(ctx, b.pat, b.machineID, b.machineToken, b.machineType, b.Region)
@@ -100,19 +101,47 @@ func (b *OpenAiBridge) enablePATAppTransport(ctx context.Context, jt map[string]
 		log.Printf("[bridge] PAT app transport unavailable (%v); keeping legacy transport", err)
 		return
 	}
-	b.mu.Lock()
-	if b.sess == nil {
-		b.mu.Unlock()
+	if !b.applyAppRuntimeFields(info, key) {
 		return
+	}
+	b.appAuthReady.Store(true)
+	log.Printf("[bridge] PAT app transport enabled for %s", b.Label())
+}
+
+// enableDesktopAppRuntime replaces the legacy COSY identity used by the first
+// desktop implementation with the exact app runtime fields (same WASM as PAT).
+// The helper is optional: if Node or the WASM is unavailable, the old identity
+// is still accepted by the server and remains in place.
+func (b *OpenAiBridge) enableDesktopAppRuntime(ctx context.Context) {
+	if !b.useAppProtocol() {
+		return
+	}
+	info, key, err := auth.GenerateAppRuntimeFields(ctx, b.desktopUID, b.pat, b.desktopOrgID, nil, true)
+	if err != nil {
+		log.Printf("[bridge] desktop app runtime fields unavailable (%v); keeping legacy COSY identity", err)
+		return
+	}
+	if !b.applyAppRuntimeFields(info, key) {
+		return
+	}
+	b.appAuthReady.Store(true)
+	log.Printf("[bridge] desktop app runtime auth enabled for %s", b.Label())
+}
+
+// applyAppRuntimeFields swaps only the COSY info/key of the current session.
+// Headers (Cosy-User, machine identity) stay unchanged.
+func (b *OpenAiBridge) applyAppRuntimeFields(info, key string) bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.sess == nil {
+		return false
 	}
 	prev := b.sess
 	b.sess = &auth.SessionContext{
 		Info: info, CosyKey: key, Identity: prev.Identity,
 		MachineID: prev.MachineID, MachineToken: prev.MachineToken, MachineType: prev.MachineType,
 	}
-	b.mu.Unlock()
-	b.appAuthReady.Store(true)
-	log.Printf("[bridge] PAT app transport enabled for %s", b.Label())
+	return true
 }
 
 // bootstrapDesktopSession installs the already-issued access token as both
@@ -521,6 +550,7 @@ func (b *OpenAiBridge) doRenew(ctx context.Context, force bool) error {
 		hook := b.desktopRefreshHook
 		b.mu.Unlock()
 		b.bootstrapDesktopSession()
+		b.enableDesktopAppRuntime(ctx)
 		if hook != nil {
 			if tok.RefreshToken == "" {
 				tok.RefreshToken = rt

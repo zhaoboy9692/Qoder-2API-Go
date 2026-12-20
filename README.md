@@ -205,7 +205,7 @@ scripts/service.sh update     # 重新构建二进制并重启
 
 桌面协议传输说明：
 
-- **桌面登录账号**优先使用 Qoder 0.6.11 app 传输：global 请求 `api.qoder.sh` 并带 `X-Qoder-Region: 2`，同时发送 app 的 `Cosy-Version=1.1.112-hotfix.6`、business/scene/org 等头部；模型列表也走该传输。
+- **桌面登录账号**优先使用 Qoder 0.6.11 app 传输：global 请求 `api.qoder.sh` 并带 `X-Qoder-Region: 2`，同时发送 app 的 `Cosy-Version=1.1.112-hotfix.6`、business/scene/org 等头部；模型列表也走该传输。桌面账号也优先使用 Qoder auth WASM 生成的 runtime auth 字段，缺少 Node/Qoder.app 时仍保留旧式 COSY 身份。
 - **PAT 账号**也优先走 app 传输：PAT 换出的 job token 通过 `scripts/qoder_runtime_fields.mjs` 调用 Qoder auth WASM 生成运行时字段；需要本机有 Node 和 Qoder.app（或用 `QODER_AUTH_WASM` 指定模块），缺少时自动回退旧 `api3.qoder.sh`/旧 Cosy 头传输。
 - 图片输入已验证可用（`image_url` / data URL / 多模态模型）；普通文件目前需要把文件内容作为文本消息，或在支持多模态的模型上作为图片输入。
 - 两条传输共用 OpenAI 转换、SSE 解包、账号池与额度逻辑。app 端点返回的 `{headers,body,statusCode}` SSE 包裹由现有转换层处理。
