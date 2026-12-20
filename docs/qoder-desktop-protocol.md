@@ -55,7 +55,7 @@ GET /api/v1/deviceToken/poll?nonce=...&verifier=...&challenge_method=S256
 - 授权完成后返回 `token`（access token）和 `refresh_token`。本机 CLI 的实际令牌前缀分别是 `dt-`、`drt-`。
 - 我们的实现见 `auth/desktop.go`：`BeginDeviceLogin` 生成授权 URL，`PollDeviceLogin` 轮询，`RefreshDesktopToken` 刷新；管理面板通过 `/admin/api/accounts/login/start|poll|cancel` 驱动，令牌只在服务端保存。
 
-**实机状态**：`qoder login` 的授权 URL 已实际捕获；管理接口启动登录和 pending 轮询已验证；自动化环境没有替用户点击浏览器授权页，因此“浏览器完成授权 → poll 拿到新账号”的完整人工流程仍应在真实浏览器里复测一次。
+**实机状态**：完整流程已实测。通过管理接口创建登录，浏览器打开 Qoder 授权页并由用户点击允许，后台轮询成功取到新的 `dt-…` 令牌，账号池按 UID 更新，没有产生重复账号；随后 `/v1/models` 和聊天均正常。`qoder login` 的授权 URL 此前也已单独捕获过。
 
 ### 2.2 访问令牌的用途
 
@@ -253,7 +253,7 @@ POST /algo/api/v2/service/pro/sse/agent_chat_generation
 
 - 旧 PAT 账号不做数据迁移，`auth_mode` 缺省按 PAT 处理。
 - 旧聊天传输、模型映射、OpenAI 参数透传、SSE 转换、账号池、日志脱敏全部复用。
-- 桌面模式的账号检测与刷新链路均已实测成功（刷新通过强制过期触发）；真实浏览器完成设备登录还需要用户在浏览器页面点击一次授权，自动化环境验证到登录创建和 pending 轮询。
+- 桌面模式的账号检测、令牌刷新和完整浏览器登录均已实测成功：浏览器授权 → `/api/v1/deviceToken/poll` → 账号池更新 → 82 个模型可用。刷新通过强制过期触发，轮换后的令牌已写回账号池。
 - 应用更新后 `client_id`、头字段或网关端点可能变化；相关常量集中在 `auth/desktop.go`，便于对照新版本更新。
 
 ## 9. 复现方法（脱敏）
