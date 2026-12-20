@@ -261,8 +261,13 @@ func (p *bridgeProvider) probeAutoRegion(ctx context.Context, acc store.Account)
 	}
 	for _, region := range p.probeEndpoints {
 		probeCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
-		_, err := auth.ExchangeJobToken(probeCtx, acc.PAT,
-			uuid.New().String(), uuid.New().String()[:32], uuid.New().String()[:18], region)
+		var err error
+		if acc.AuthMode == store.AuthModeDesktop {
+			_, err = auth.FetchDesktopStatus(probeCtx, region, acc.PAT)
+		} else {
+			_, err = auth.ExchangeJobToken(probeCtx, acc.PAT,
+				uuid.New().String(), uuid.New().String()[:32], uuid.New().String()[:18], region)
+		}
 		cancel()
 		if err == nil {
 			p.autoRegion.Store(key, region.Name)
@@ -306,13 +311,27 @@ func (p *bridgeProvider) bridgeForAccount(acc store.Account) *bridge.OpenAiBridg
 	// 面板并发值优先，未设置回退环境变量；并发变更也会触发重建。
 	n := p.maxConcurrency()
 	sig := acc.PAT + "|" + acc.Region + "|" + fmt.Sprint(n)
+	if acc.AuthMode == store.AuthModeDesktop {
+		sig += "|desktop|" + acc.RefreshToken + "|" + acc.UID + "|" + acc.UserName + "|" + acc.UserType + "|" + acc.MachineID
+	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if b, ok := p.bridges[acc.ID]; ok && p.bridgeSig[acc.ID] == sig {
 		b.SetLabel(accountLabel(acc))
 		return b
 	}
-	b := bridge.NewOpenAiBridgeWithConcurrency(acc.PAT, auth.RegionByName(acc.Region), n)
+	var b *bridge.OpenAiBridge
+	if acc.AuthMode == store.AuthModeDesktop {
+		b = bridge.NewOpenAiBridgeWithDesktopToken(acc.PAT, acc.RefreshToken, acc.UID, acc.UserName, acc.UserType, acc.MachineID, acc.Email, acc.OrgID, acc.OrgName, acc.TokenExpiresAtMs, auth.RegionByName(acc.Region), n)
+		accountID := acc.ID
+		b.SetDesktopRefreshHook(func(accessToken, refreshToken string, expiresAtMs, refreshExpiresAtMs int64) {
+			if err := p.store.UpdateDesktopCredentials(accountID, accessToken, refreshToken, expiresAtMs, refreshExpiresAtMs); err != nil {
+				log.Printf("[bridge] WARN persist rotated desktop token for %s: %v", accountID, err)
+			}
+		})
+	} else {
+		b = bridge.NewOpenAiBridgeWithConcurrency(acc.PAT, auth.RegionByName(acc.Region), n)
+	}
 	b.SetLabel(accountLabel(acc))
 	p.bridges[acc.ID] = b
 	p.bridgeSig[acc.ID] = sig
@@ -358,6 +377,15 @@ func (p *bridgeProvider) invalidateAccountCache(accountID string) {
 // masked PAT, always tagged with the region.
 func accountLabel(acc store.Account) string {
 	name := acc.Note
+	if name == "" && acc.AuthMode == store.AuthModeDesktop {
+		name = acc.UserName
+		if name == "" {
+			name = acc.UID
+		}
+		if name != "" {
+			name += " (Qoder)"
+		}
+	}
 	if name == "" {
 		if len(acc.PAT) > 8 {
 			name = acc.PAT[:4] + "****" + acc.PAT[len(acc.PAT)-4:]
@@ -1168,9 +1196,18 @@ func main() {
 	// The result also seeds the auto-switch snapshot for that account.
 	adminInst.SetAccountChecker(func(ctx context.Context, pat, regionName string) (*store.AccountSnapshot, error) {
 		accID := AccountIDByPAT(st, pat)
-		resolvedRegion := provider.resolveRegionSync(ctx, store.Account{ID: accID, PAT: pat, Region: regionName})
+		probeAcc := store.Account{ID: accID, PAT: pat, Region: regionName}
+		if acc, ok := provider.store.GetAccount(accID); ok {
+			probeAcc.AuthMode = acc.AuthMode
+		}
+		resolvedRegion := provider.resolveRegionSync(ctx, probeAcc)
 		region := auth.RegionByName(resolvedRegion)
-		b := bridge.NewOpenAiBridge(pat, region)
+		var b *bridge.OpenAiBridge
+		if acc, ok := provider.store.GetAccount(accID); ok && acc.AuthMode == store.AuthModeDesktop {
+			b = provider.bridgeForAccount(acc)
+		} else {
+			b = bridge.NewOpenAiBridge(pat, region)
+		}
 		acct := b.EnsureAccountStatus(ctx)
 		if acct == nil {
 			return nil, fmt.Errorf("无法获取账号状态（会话建立失败）")

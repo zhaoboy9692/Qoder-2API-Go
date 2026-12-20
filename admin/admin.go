@@ -62,6 +62,9 @@ type Admin struct {
 	sessions         map[string]time.Time
 	sessionMu        sync.Mutex
 	limiter          *loginLimiter
+
+	desktopMu     sync.Mutex
+	desktopLogins map[string]*pendingDesktopLogin
 }
 
 // ModelFetcher returns the current model catalog (dynamic or fallback).
@@ -70,12 +73,13 @@ type ModelFetcher func(ctx context.Context) []string
 // New creates an Admin instance. rec and lr may be nil.
 func New(s *store.Store, mf ModelFetcher, rec *stats.Recorder, lr *logs.Recorder) *Admin {
 	return &Admin{
-		store:        s,
-		modelFetcher: mf,
-		stats:        rec,
-		logRec:       lr,
-		sessions:     make(map[string]time.Time),
-		limiter:      newLoginLimiter(),
+		store:         s,
+		modelFetcher:  mf,
+		stats:         rec,
+		logRec:        lr,
+		sessions:      make(map[string]time.Time),
+		limiter:       newLoginLimiter(),
+		desktopLogins: make(map[string]*pendingDesktopLogin),
 	}
 }
 
@@ -127,6 +131,9 @@ func (a *Admin) RegisterRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("/admin/api/keys", a.requireAuth(a.handleKeys))
 	mux.HandleFunc("/admin/api/pat", a.requireAuth(a.handlePAT))
 	mux.HandleFunc("/admin/api/accounts", a.requireAuth(a.handleAccounts))
+	mux.HandleFunc("/admin/api/accounts/login/start", a.requireAuth(a.handleDesktopLoginStart))
+	mux.HandleFunc("/admin/api/accounts/login/poll", a.requireAuth(a.handleDesktopLoginPoll))
+	mux.HandleFunc("/admin/api/accounts/login/cancel", a.requireAuth(a.handleDesktopLoginCancel))
 	mux.HandleFunc("/admin/api/accounts/switch", a.requireAuth(a.handleAccountSwitch))
 	mux.HandleFunc("/admin/api/accounts/enabled", a.requireAuth(a.handleAccountEnabled))
 	mux.HandleFunc("/admin/api/accounts/note", a.requireAuth(a.handleAccountNote))
@@ -771,18 +778,25 @@ func (a *Admin) handlePAT(w http.ResponseWriter, r *http.Request) {
 // leaves the server: the response carries the same masked form as the legacy
 // PAT endpoint plus the id used by switch/delete.
 type accountView struct {
-	ID        string                 `json:"id"`
-	PATMasked string                 `json:"pat_masked"`
-	Note      string                 `json:"note"`
-	Region    string                 `json:"region"`
-	Weight    int                    `json:"weight"`
-	Disabled  bool                   `json:"disabled"`
-	CreatedAt int64                  `json:"created_at"`
-	Active    bool                   `json:"active"`
-	InFlight  int                    `json:"in_flight"`
-	Capacity  int                    `json:"capacity"`
-	Requests  int64                  `json:"requests"`
-	Snapshot  *store.AccountSnapshot `json:"snapshot,omitempty"`
+	ID               string                 `json:"id"`
+	PATMasked        string                 `json:"pat_masked"`
+	Note             string                 `json:"note"`
+	Region           string                 `json:"region"`
+	AuthMode         string                 `json:"auth_mode,omitempty"`
+	UID              string                 `json:"uid,omitempty"`
+	UserName         string                 `json:"user_name,omitempty"`
+	UserType         string                 `json:"user_type,omitempty"`
+	Email            string                 `json:"email,omitempty"`
+	OrgName          string                 `json:"org_name,omitempty"`
+	TokenExpiresAtMs int64                  `json:"token_expires_at_ms,omitempty"`
+	Weight           int                    `json:"weight"`
+	Disabled         bool                   `json:"disabled"`
+	CreatedAt        int64                  `json:"created_at"`
+	Active           bool                   `json:"active"`
+	InFlight         int                    `json:"in_flight"`
+	Capacity         int                    `json:"capacity"`
+	Requests         int64                  `json:"requests"`
+	Snapshot         *store.AccountSnapshot `json:"snapshot,omitempty"`
 	// Daily check-in state.
 	AutoCheckin       bool   `json:"auto_checkin"`
 	CheckinTime       string `json:"checkin_time"`
@@ -823,6 +837,13 @@ func accountViewsWithLive(accounts []store.Account, activeID string, runtime Acc
 			PATMasked:         maskPAT(acc.PAT),
 			Note:              acc.Note,
 			Region:            region,
+			AuthMode:          accountAuthMode(acc),
+			UID:               acc.UID,
+			UserName:          acc.UserName,
+			UserType:          acc.UserType,
+			Email:             acc.Email,
+			OrgName:           acc.OrgName,
+			TokenExpiresAtMs:  acc.TokenExpiresAtMs,
 			Weight:            store.AccountWeight(acc),
 			Disabled:          acc.Disabled,
 			CreatedAt:         acc.CreatedAt,
@@ -853,13 +874,52 @@ func (a *Admin) handleAccounts(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 200, map[string]interface{}{"accounts": accountViewsWithLive(a.store.ListAccounts(), a.store.GetActiveAccountID(), a.accountRuntime, a.accountSnapshot)})
 	case http.MethodPost:
 		var body struct {
-			PAT    string `json:"pat"`
-			Note   string `json:"note"`
-			Region string `json:"region"`
+			PAT      string `json:"pat"`
+			Note     string `json:"note"`
+			Region   string `json:"region"`
+			AuthMode string `json:"auth_mode"`
+			// Desktop/device-flow credentials. When UID/userType are omitted
+			// the server queries the official userinfo/status endpoints.
+			AccessToken      string `json:"access_token"`
+			RefreshToken     string `json:"refresh_token"`
+			UID              string `json:"uid"`
+			UserName         string `json:"user_name"`
+			UserType         string `json:"user_type"`
+			Email            string `json:"email"`
+			OrgID            string `json:"org_id"`
+			OrgName          string `json:"org_name"`
+			MachineID        string `json:"machine_id"`
+			TokenExpiresAtMs int64  `json:"token_expires_at_ms"`
 		}
 		if err := readJSON(w, r, &body); err != nil {
 			writeJSONError(w, 400, "请求格式错误")
 			return
+		}
+		accessToken := strings.TrimSpace(body.AccessToken)
+		if accessToken == "" && strings.HasPrefix(body.PAT, "dt-") {
+			accessToken = body.PAT
+		}
+		mode := strings.ToLower(strings.TrimSpace(body.AuthMode))
+		if mode == "" && accessToken != "" {
+			mode = store.AuthModeDesktop
+		}
+		if mode == store.AuthModeDesktop {
+			if accessToken == "" {
+				writeJSONError(w, 400, "缺少 Qoder 访问令牌")
+				return
+			}
+			entry, err := a.importDesktopAccount(r.Context(), accessToken, body.RefreshToken, body.UID, body.UserName, body.UserType, body.Email, body.OrgID, body.OrgName, body.MachineID, body.Region, body.Note, body.TokenExpiresAtMs)
+			if err != nil {
+				writeJSONError(w, 502, err.Error())
+				return
+			}
+			_ = a.store.ActivateAccount(entry.ID)
+			views := accountViews([]store.Account{*entry}, a.store.GetActiveAccountID(), a.accountRuntime)
+			writeJSON(w, 201, views[0])
+			return
+		}
+		if accessToken != "" && body.PAT == "" {
+			body.PAT = accessToken
 		}
 		if a.activateExisting(body.PAT) {
 			writeJSON(w, 200, map[string]string{"status": "switched"})

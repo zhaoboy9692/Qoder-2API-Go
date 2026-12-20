@@ -9,6 +9,7 @@
               <span class="spin" x-show="bulkChecking"></span>
               <span x-show="!bulkChecking">刷新全部</span>
             </button>
+            <button class="btn btn-secondary btn-sm" @click="qoderLoginModal=true">Qoder 登录</button>
             <button class="btn btn-sm" @click="accountModal=true"><span class="ic" x-html="ic('plus')"></span>添加账号</button>
           </div>
         </header>
@@ -29,6 +30,7 @@
                   <tr>
                     <td>
                       <code class="key-chip" :title="acc.pat_masked" x-text="acc.pat_masked"></code>
+                      <span class="badge badge-muted" x-show="acc.auth_mode==='desktop'">Qoder 登录</span>
                       <span class="badge badge-ok" x-show="acc.active">主账号</span>
                       <span class="badge badge-muted" x-show="acc.disabled">已停用</span>
                     </td>
@@ -186,6 +188,46 @@
           </button>
         </div>
       </form>
+    </div>
+  </div>
+</template>
+
+<!-- ═══ Qoder 浏览器登录弹窗 ═══ -->
+<template x-if="qoderLoginModal">
+  <div class="overlay" @click.self="closeQoderLogin()">
+    <div class="modal">
+      <div class="modal-title">登录 Qoder</div>
+      <p class="modal-msg">通过 Qoder 官方浏览器授权获取桌面账号令牌。令牌只保存在服务端，不会显示在页面。</p>
+      <template x-if="!qoderLoginUrl">
+        <div>
+          <div class="form-row">
+            <label class="label">区域</label>
+            <select class="input select select-offset" x-model="qoderLoginRegion">
+              <option value="global">国际版（qoder.com / qoder.sh）</option>
+              <option value="cn">国内版（qoder.cn / qoder.com.cn）</option>
+            </select>
+            <p class="field-hint">请选择账号所在区域；区域与账号不匹配时登录页面会提示无可用账号。</p>
+          </div>
+          <div class="modal-foot">
+            <button type="button" class="btn btn-secondary btn-sm" @click="closeQoderLogin()">取消</button>
+            <button type="button" class="btn btn-sm" @click="startQoderLogin()" :disabled="qoderLoginBusy">
+              <span class="spin" x-show="qoderLoginBusy"></span>
+              <span x-show="!qoderLoginBusy">打开登录页面</span>
+            </button>
+          </div>
+        </div>
+      </template>
+      <template x-if="qoderLoginUrl">
+        <div>
+          <p class="field-hint">在浏览器中完成登录后，这里会自动检测并添加账号。</p>
+          <p><a class="btn btn-primary btn-sm" :href="qoderLoginUrl" target="_blank" rel="noreferrer">重新打开 Qoder 登录页</a></p>
+          <p class="muted-xs" x-text="qoderLoginStatus"></p>
+          <div class="modal-foot">
+            <button type="button" class="btn btn-secondary btn-sm" @click="closeQoderLogin()">取消登录</button>
+            <button type="button" class="btn btn-ghost btn-sm" @click="qoderLoginUrl=''; qoderLoginId=''">重新选择区域</button>
+          </div>
+        </div>
+      </template>
     </div>
   </div>
 </template>

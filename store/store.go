@@ -79,6 +79,24 @@ type Account struct {
 	ID   string `json:"id"`
 	PAT  string `json:"pat"`
 	Note string `json:"note"`
+
+	// AuthMode selects the credential flow: empty/"pat" is the historical
+	// Qoder PAT → jobToken exchange, "desktop" is an official Qoder desktop/CLI
+	// device-login access token. For desktop accounts PAT holds that access
+	// token (dt-…) and RefreshToken holds the device refresh token.
+	AuthMode string `json:"auth_mode,omitempty"`
+	// Desktop identity fields. Only UID/UserName/UserType are needed to build
+	// the COSY session; the rest are informational and used by the panel.
+	UID                string `json:"uid,omitempty"`
+	UserName           string `json:"user_name,omitempty"`
+	UserType           string `json:"user_type,omitempty"`
+	Email              string `json:"email,omitempty"`
+	OrgID              string `json:"org_id,omitempty"`
+	OrgName            string `json:"org_name,omitempty"`
+	MachineID          string `json:"machine_id,omitempty"`
+	RefreshToken       string `json:"refresh_token,omitempty"`
+	TokenExpiresAtMs   int64  `json:"token_expires_at_ms,omitempty"`
+	RefreshExpiresAtMs int64  `json:"refresh_expires_at_ms,omitempty"`
 	// Region selects the Qoder deployment for this PAT: ""/"cn" = China
 	// (qoder.com.cn), "global" = international (qoder.sh). Empty keeps the
 	// historical CN default for accounts created before regions existed.
@@ -696,6 +714,129 @@ func (s *Store) AddAccountWithRegion(pat, note, region string) (*Account, error)
 		return nil, err
 	}
 	return &entry, nil
+}
+
+// AuthMode constants. PAT is the zero value so old data.json files remain PAT.
+const (
+	AuthModePAT     = "pat"
+	AuthModeDesktop = "desktop"
+)
+
+// DesktopAccountInput is the server-side input for an official Qoder desktop
+// login or an imported desktop access token.
+type DesktopAccountInput struct {
+	AccessToken        string
+	RefreshToken       string
+	UID                string
+	UserName           string
+	UserType           string
+	Email              string
+	OrgID              string
+	OrgName            string
+	MachineID          string
+	TokenExpiresAtMs   int64
+	RefreshExpiresAtMs int64
+	Region             string
+	Note               string
+}
+
+// UpsertDesktopAccount adds or updates a desktop account, deduplicated by UID
+// and region. A repeat login rotates the tokens without creating duplicates.
+// Adding the first account makes it active, matching the PAT behaviour.
+func (s *Store) UpsertDesktopAccount(in DesktopAccountInput) (*Account, error) {
+	if strings.TrimSpace(in.AccessToken) == "" {
+		return nil, fmt.Errorf("令牌不能为空")
+	}
+	if strings.TrimSpace(in.UID) == "" {
+		return nil, fmt.Errorf("缺少 Qoder 用户 ID")
+	}
+	region := normalizeRegion(in.Region)
+	if region == "" {
+		region = "cn"
+	}
+	userType := strings.TrimSpace(in.UserType)
+	if userType == "" {
+		userType = "personal_standard"
+	}
+	s.mu.Lock()
+	for i := range s.config.Accounts {
+		acc := &s.config.Accounts[i]
+		if acc.AuthMode == AuthModeDesktop && acc.UID == in.UID && normalizeRegion(acc.Region) == region {
+			acc.PAT = in.AccessToken
+			acc.RefreshToken = in.RefreshToken
+			acc.UserName = in.UserName
+			acc.UserType = userType
+			acc.Email = in.Email
+			acc.OrgID = in.OrgID
+			acc.OrgName = in.OrgName
+			if in.MachineID != "" {
+				acc.MachineID = in.MachineID
+			}
+			acc.TokenExpiresAtMs = in.TokenExpiresAtMs
+			acc.RefreshExpiresAtMs = in.RefreshExpiresAtMs
+			if in.Note != "" {
+				acc.Note = in.Note
+			}
+			if s.config.ActiveAccountID == acc.ID {
+				s.config.PAT = in.AccessToken
+			}
+			entry := *acc
+			s.mu.Unlock()
+			if err := s.save(); err != nil {
+				return nil, err
+			}
+			return &entry, nil
+		}
+	}
+	id := GenerateIDMust()
+	entry := Account{
+		ID: id, PAT: in.AccessToken, Note: in.Note, Region: region,
+		AuthMode: AuthModeDesktop, UID: in.UID, UserName: in.UserName,
+		UserType: userType, Email: in.Email, OrgID: in.OrgID, OrgName: in.OrgName,
+		MachineID: in.MachineID, RefreshToken: in.RefreshToken,
+		TokenExpiresAtMs: in.TokenExpiresAtMs, RefreshExpiresAtMs: in.RefreshExpiresAtMs,
+		CreatedAt: time.Now().Unix(),
+	}
+	s.config.Accounts = append(s.config.Accounts, entry)
+	if s.config.ActiveAccountID == "" {
+		s.config.ActiveAccountID = id
+		s.config.PAT = in.AccessToken
+	}
+	s.mu.Unlock()
+	if err := s.save(); err != nil {
+		return nil, err
+	}
+	return &entry, nil
+}
+
+// UpdateDesktopCredentials persists a short-lived access/refresh rotation for a
+// desktop account. The bridge calls this after a successful device refresh.
+func (s *Store) UpdateDesktopCredentials(id, accessToken, refreshToken string, expiresAtMs, refreshExpiresAtMs int64) error {
+	s.mu.Lock()
+	for i := range s.config.Accounts {
+		acc := &s.config.Accounts[i]
+		if acc.ID != id || acc.AuthMode != AuthModeDesktop {
+			continue
+		}
+		if accessToken != "" {
+			acc.PAT = accessToken
+		}
+		if refreshToken != "" {
+			acc.RefreshToken = refreshToken
+		}
+		acc.TokenExpiresAtMs = expiresAtMs
+		if refreshExpiresAtMs > 0 {
+			acc.RefreshExpiresAtMs = refreshExpiresAtMs
+		}
+		if s.config.ActiveAccountID == id {
+			s.config.PAT = acc.PAT
+		}
+		err := s.saveLocked()
+		s.mu.Unlock()
+		return err
+	}
+	s.mu.Unlock()
+	return fmt.Errorf("desktop account not found")
 }
 
 // normalizeRegion canonicalizes a stored region: "global", "cn", "auto", or ""

@@ -84,6 +84,14 @@ var CatalogScenes = []string{DefaultScene, "app"}
 // displace, or be displaced by, the system models of the same display name.
 const EnterpriseScene = "byok_enterprise"
 
+// TeamScene holds team-level BYOK models (source "byokTeams"). They are not
+// part of the CLI's normal model picker, so they are exposed under a separate
+// prefix to keep their display names distinct from system/enterprise models.
+const TeamScene = "byok_teams"
+
+// TeamPrefix marks the catalog name of a team BYOK model.
+const TeamPrefix = "团队/"
+
 // EnterpriseSource is the source the gateway reports for organization models.
 // A request must send it back: with the hard-coded "system" the gateway does
 // not route to the organization model but silently answers with a default one
@@ -293,6 +301,12 @@ func ExtractCatalog(raw map[string]interface{}) *ModelCatalog {
 	if orgList, ok := raw[EnterpriseScene].([]interface{}); ok {
 		mergeEnterpriseEntries(orgList, modelMap, aliases, vision, caps)
 	}
+	// Team-level BYOK entries are not offered by the normal CLI picker. Keep
+	// them addressable under 团队/… so a team account can test/use them without
+	// colliding with system/enterprise display names.
+	if teamList, ok := raw[TeamScene].([]interface{}); ok {
+		mergeTeamEntries(teamList, modelMap, vision, caps)
+	}
 	if len(modelMap) == 0 {
 		return nil
 	}
@@ -302,6 +316,58 @@ func ExtractCatalog(raw map[string]interface{}) *ModelCatalog {
 		VisionModels:      vision,
 		Caps:              caps,
 		DefaultName:       nameForKey(modelMap, PreferredDefaultKey),
+	}
+}
+
+// mergeTeamEntries keeps team BYOK entries under TeamPrefix. The gateway needs
+// the entry's real key and the explicit source (byokTeams); using the wrong
+// source makes it answer with a default system model. Team entries are not
+// allowed to displace a system/enterprise display name.
+func mergeTeamEntries(sceneList []interface{}, modelMap map[string]string, vision map[string]bool, caps map[string]*ModelCaps) {
+	for _, item := range sceneList {
+		m, ok := item.(map[string]interface{})
+		if !ok {
+			continue
+		}
+		if v, has := m["enable"]; has && !enableFlag(v) {
+			continue
+		}
+		key, _ := m["key"].(string)
+		rawName, _ := m["display_name"].(string)
+		if key == "" || rawName == "" || key == "auto" {
+			continue
+		}
+		name := TeamPrefix + rawName
+		if _, seen := modelMap[name]; seen {
+			// Two team BYOK entries can share a display name; keep both
+			// addressable with a stable key suffix rather than dropping one.
+			suffix := key
+			if len(suffix) > 6 {
+				suffix = suffix[len(suffix)-6:]
+			}
+			name = TeamPrefix + rawName + " #" + suffix
+			if _, still := modelMap[name]; still {
+				continue
+			}
+		}
+		modelMap[name] = key
+		if isVL, ok := m["is_vl"].(bool); ok && isVL {
+			vision[name] = true
+		}
+		maxOut, ok := positiveInt(m["max_output_tokens"])
+		if !ok {
+			maxOut = DefaultMaxOutputTokens
+		}
+		src, _ := m["source"].(string)
+		src = strings.TrimSpace(src)
+		if src == "" {
+			src = "byokTeams"
+		}
+		caps[key] = &ModelCaps{
+			IsReasoning:     reasoningCapability(m),
+			MaxOutputTokens: maxOut,
+			Source:          src,
+		}
 	}
 }
 

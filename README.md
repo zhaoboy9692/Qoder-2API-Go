@@ -185,6 +185,26 @@ scripts/service.sh update     # 重新构建二进制并重启
 
 > ⚠️ **默认密码仅用于首次登录，请立即在「设置」标签页中修改**。登录失败会按客户端 IP 触发指数退避限流，部署到公网时务必启用 HTTPS 反代。
 
+### Qoder 登录（桌面账号，新增）
+
+桌面账号不需要手动创建 PAT：
+
+1. 打开管理面板「账号」页，点击「Qoder 登录」。
+2. 选择账号区域（国际版 / 国内版），在打开的 Qoder 官方页面完成登录。
+3. 登录授权完成后，服务端自动把桌面访问令牌加入账号池；也可以继续用原来的「添加账号」填写 PAT。
+
+服务端只保存令牌，不下发给浏览器。桌面账号使用 Qoder 官方设备登录返回的 `dt-…` 访问令牌，直接作为 COSY 会话的 security token，不再做 PAT 的 jobToken 交换；刷新令牌由后台自动轮换并持久化。对应的 JSON 接口是：
+
+- `POST /admin/api/accounts/login/start` `{ "region": "global" | "cn" }`
+- `GET /admin/api/accounts/login/poll?id=…`
+- `POST /admin/api/accounts/login/cancel` `{ "id": "…" }`
+
+如需恢复已有登录，可向 `POST /admin/api/accounts` 提交桌面凭据（`auth_mode: "desktop"`，`access_token`、`refresh_token`、`uid`、`machine_id` 和 `region`；缺少的身份字段由服务端通过官方 userinfo/status 接口补齐）。首次登录需要在浏览器完成一次官方授权。
+
+另外，模型目录中的 `byok_teams`（团队 BYOK）会以 `团队/<显示名>` 暴露；同名条目用 key 的后 6 位加 `#` 后缀区分。`/v1/models` 会返回当前账号能看到的全部模型，实际 chat 请求会把目录中的 `source` 原样回传。
+
+桌面登录协议、COSY 签名/指纹说明和实测限制见 [docs/qoder-desktop-protocol.md](docs/qoder-desktop-protocol.md)；真实账号的全模型流式/非流式测试结果见 [docs/qoder-desktop-model-matrix.md](docs/qoder-desktop-model-matrix.md)。
+
 ### 2. 创建 API 密钥
 
 在「API 密钥」标签页中创建密钥（可自定义或自动生成），客户端使用此密钥调用 API。
@@ -340,7 +360,10 @@ curl http://localhost:10081/v1/chat/completions \
 | `/admin/api/login` | POST | 管理面板登录 |
 | `/admin/api/keys` | GET/POST/DELETE | API 密钥管理 |
 | `/admin/api/pat` | GET/POST | PAT 令牌管理（写入自动同步账号池） |
-| `/admin/api/accounts` | GET/POST/DELETE | 账号池管理（相同 PAT 重复提交视为切到该账号；删除激活中的账号会把激活顺延到第一个剩余账号，账号不存在才返回 `404`） |
+| `/admin/api/accounts` | GET/POST/DELETE | 账号池管理（相同 PAT 重复提交视为切到该账号；也支持 `auth_mode: desktop` 的桌面凭据导入；删除激活中的账号会把激活顺延到第一个剩余账号，账号不存在才返回 `404`） |
+| `/admin/api/accounts/login/start` | POST | 开始 Qoder 官方浏览器设备登录，返回授权 URL |
+| `/admin/api/accounts/login/poll` | GET | 查询登录是否完成，完成后自动加入账号池 |
+| `/admin/api/accounts/login/cancel` | POST | 取消进行中的登录 |
 | `/admin/api/accounts/switch` | POST | 手动切换激活账号 |
 | `/admin/api/accounts/note` | POST | 修改账号备注 |
 | `/admin/api/accounts/weight` | POST | 设置账号权重（1..100，按权重分配请求） |

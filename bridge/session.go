@@ -54,8 +54,13 @@ func plausibleResetMs(ms int64) bool {
 // always true, degrading every request to a serialized renewal call.
 const unknownExpiryTTL = 30 * time.Minute
 
-// bootstrapSession performs a cold PAT → jobToken exchange.
+// bootstrapSession performs a cold PAT → jobToken exchange. Desktop accounts
+// already carry the access token and only need the local COSY session built.
 func (b *OpenAiBridge) bootstrapSession(ctx context.Context) error {
+	if b.authMode == "desktop" {
+		b.bootstrapDesktopSession()
+		return nil
+	}
 	jt, err := auth.ExchangeJobToken(ctx, b.pat, b.machineID, b.machineToken, b.machineType, b.Region)
 	if err != nil {
 		return err
@@ -72,6 +77,35 @@ func (b *OpenAiBridge) bootstrapSession(ctx context.Context) error {
 	b.applyJobToken(jt, userType)
 	b.bootstrapped.Store(true)
 	return nil
+}
+
+// bootstrapDesktopSession installs the already-issued access token as both
+// the access token and the COSY security token. The identity fields mirror
+// what the official CLI signs into the COSY payload; profile fields that the
+// CLI did not need for chat are optional.
+func (b *OpenAiBridge) bootstrapDesktopSession() {
+	userType := b.desktopUserType
+	if userType == "" {
+		userType = "personal_standard"
+	}
+	identity := auth.AuthIdentity{
+		Name:               b.desktopName,
+		Aid:                b.desktopUID,
+		UID:                b.desktopUID,
+		UserType:           userType,
+		SecurityOauthToken: b.pat,
+		RefreshToken:       b.refreshToken,
+	}
+	sess := auth.NewSession(identity, b.machineID, b.machineToken, b.machineType)
+	b.mu.Lock()
+	b.sess = sess
+	b.identity = &identity
+	b.securityOauth = b.pat
+	b.expireTimeMs = b.desktopExpireMs
+	b.refreshedAtMs = time.Now().UnixMilli()
+	b.mu.Unlock()
+	b.bootstrapped.Store(true)
+	log.Printf("[bridge] desktop session for %s (%s) [%s]", b.desktopName, b.desktopUID, b.Region.Name)
 }
 
 // resolveAccountStatus fetches /user/status and returns the authoritative
@@ -128,7 +162,13 @@ func (b *OpenAiBridge) fetchAccountStatus(ctx context.Context, userID string) (*
 	if userID == "" {
 		return nil, errNoUserID
 	}
-	raw, err := auth.FetchUserStatus(ctx, userID, b.machineID, b.machineToken, b.machineType, b.Region)
+	var raw map[string]interface{}
+	var err error
+	if b.authMode == "desktop" {
+		raw, err = auth.FetchDesktopStatus(ctx, b.Region, b.currentSecurityOauth())
+	} else {
+		raw, err = auth.FetchUserStatus(ctx, userID, b.machineID, b.machineToken, b.machineType, b.Region)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -384,6 +424,11 @@ func (b *OpenAiBridge) quotaBearer(ctx context.Context) (string, error) {
 // — so unlike quota/usage there is no per-region short-circuit. Cached and
 // refreshed via its refresh token.
 func (b *OpenAiBridge) openAPIBearer(ctx context.Context) (string, error) {
+	if b.authMode == "desktop" {
+		// Qoder's OpenAPI endpoints accept the device access token directly;
+		// unlike a PAT it has no separate jt- exchange step.
+		return b.currentSecurityOauth(), nil
+	}
 	b.openAPIMu.Lock()
 	defer b.openAPIMu.Unlock()
 	if b.openAPIToken != "" && (b.openAPIExpMs == 0 || time.Now().UnixMilli() < b.openAPIExpMs-quotaBearerTTLMargin.Milliseconds()) {
@@ -422,6 +467,32 @@ func (b *OpenAiBridge) invalidateOpenAPIBearer() {
 
 // doRenew renews the session token via refreshToken.
 func (b *OpenAiBridge) doRenew(ctx context.Context, force bool) error {
+	if b.authMode == "desktop" {
+		b.mu.Lock()
+		rt := b.refreshToken
+		b.mu.Unlock()
+		if rt == "" {
+			return fmt.Errorf("desktop refresh token is empty")
+		}
+		tok, err := auth.RefreshDesktopToken(ctx, b.Region, rt)
+		if err != nil {
+			return err
+		}
+		b.mu.Lock()
+		b.pat = tok.AccessToken
+		b.refreshToken = tok.RefreshToken
+		b.desktopExpireMs = tok.ExpiresAtMs
+		hook := b.desktopRefreshHook
+		b.mu.Unlock()
+		b.bootstrapDesktopSession()
+		if hook != nil {
+			if tok.RefreshToken == "" {
+				tok.RefreshToken = rt
+			}
+			hook(tok.AccessToken, tok.RefreshToken, tok.ExpiresAtMs, tok.RefreshAtMs)
+		}
+		return nil
+	}
 	b.mu.Lock()
 	rt := b.refreshToken
 	sot := b.securityOauth

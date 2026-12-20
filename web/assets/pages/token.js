@@ -11,6 +11,62 @@ PAGE('token', {
     try{ const r = await this.api('/admin/api/accounts'); this.accounts = r.accounts||[]; }
     catch(e){ this.toast(e.message,'err'); }  // 与 loadStats/loadKeys 一致：加载失败必须有提示
   },
+
+  /* ── Qoder 官方设备登录 ── */
+  async startQoderLogin(){
+    this.qoderLoginBusy = true;
+    this.qoderLoginStatus = '正在创建登录请求…';
+    try{
+      const r = await this.api('/admin/api/accounts/login/start',{method:'POST',body:JSON.stringify({region:this.qoderLoginRegion||'global'})});
+      this.qoderLoginId = r.id || '';
+      this.qoderLoginUrl = r.auth_url || '';
+      this.qoderLoginStatus = '等待浏览器中完成 Qoder 授权…';
+      this.qoderLoginBusy = false;
+      try{ window.open(r.auth_url, '_blank', 'noopener'); }catch(e){}
+      this._scheduleQoderPoll();
+    }catch(e){
+      this.qoderLoginBusy = false;
+      this.qoderLoginStatus = e.message || '无法开始登录';
+      this.toast(this.qoderLoginStatus,'err');
+    }
+  },
+  _scheduleQoderPoll(){
+    clearTimeout(this._qoderPollTimer);
+    this._qoderPollTimer = setTimeout(()=>this.pollQoderLogin(), 1500);
+  },
+  async pollQoderLogin(){
+    if(!this.qoderLoginId || !this.qoderLoginModal) return;
+    const id = this.qoderLoginId;
+    try{
+      const r = await this.api('/admin/api/accounts/login/poll?id='+encodeURIComponent(id));
+      if(r.status === 'authorized'){
+        clearTimeout(this._qoderPollTimer);
+        this.qoderLoginStatus = '授权成功，账号已添加';
+        this.qoderLoginId = '';
+        this.qoderLoginUrl = '';
+        this.toast('Qoder 账号已添加','ok');
+        this.qoderLoginModal = false;
+        this.loadAccounts();
+        return;
+      }
+      if(r.status === 'expired'){ this.qoderLoginStatus = '登录已过期，请重新开始'; return; }
+      this.qoderLoginStatus = '等待浏览器中完成 Qoder 授权…';
+      this._scheduleQoderPoll();
+    }catch(e){
+      this.qoderLoginStatus = '查询登录状态失败，稍后重试…';
+      this._scheduleQoderPoll();
+    }
+  },
+  closeQoderLogin(){
+    const id = this.qoderLoginId;
+    clearTimeout(this._qoderPollTimer);
+    if(id){ this.api('/admin/api/accounts/login/cancel',{method:'POST',body:JSON.stringify({id})}).catch(()=>{}); }
+    this.qoderLoginId = '';
+    this.qoderLoginUrl = '';
+    this.qoderLoginStatus = '';
+    this.qoderLoginModal = false;
+  },
+
   /* 添加：服务端对相同 PAT 幂等（视为切换），此处不做本地去重判断 */
   async createAccount(){
     const pat = (this.accountForm.pat||'').trim();

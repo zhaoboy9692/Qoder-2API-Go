@@ -43,6 +43,19 @@ type OpenAiBridge struct {
 	Region *auth.RegionConfig
 	pat    string
 
+	// authMode is "pat" (the historical flow) or "desktop". Desktop accounts
+	// already hold a Qoder access token (dt-…); it is used directly as the
+	// COSY security token, so there is no PAT→jobToken exchange.
+	authMode           string
+	desktopUID         string
+	desktopName        string
+	desktopUserType    string
+	desktopExpireMs    int64
+	desktopEmail       string
+	desktopOrgID       string
+	desktopOrgName     string
+	desktopRefreshHook func(accessToken, refreshToken string, expiresAtMs, refreshExpiresAtMs int64)
+
 	// label identifies the owning pooled account for log lines ("备注(区域)" or
 	// a masked PAT). Stored atomically because SetLabel may run again when the
 	// account is renamed while chat goroutines are reading it.
@@ -163,6 +176,50 @@ func NewOpenAiBridgeWithConcurrency(pat string, region *auth.RegionConfig, n int
 		b.chatSlots = make(chan struct{}, n)
 	}
 	return b
+}
+
+// NewOpenAiBridgeWithDesktopToken creates a bridge for a Qoder desktop/CLI
+// login. accessToken is a dt-… access token returned by the official device
+// flow; it is used directly as the COSY security_oauth_token. No PAT→jobToken
+// exchange is involved. machineID must be the stable device id that was used
+// for the login; the CLI's COSY requests use that id as the machine token with
+// machine type "5".
+func NewOpenAiBridgeWithDesktopToken(accessToken, refreshToken, uid, name, userType, machineID, email, orgID, orgName string, expiresAtMs int64, region *auth.RegionConfig, n int) *OpenAiBridge {
+	b := NewOpenAiBridge(accessToken, region)
+	if n >= 1 {
+		b.chatSlots = make(chan struct{}, n)
+	}
+	b.authMode = "desktop"
+	b.desktopUID = uid
+	b.desktopName = name
+	b.desktopExpireMs = expiresAtMs
+	if name == "" {
+		name = uid
+	}
+	b.desktopUserType = userType
+	b.refreshToken = refreshToken
+	if email != "" || orgID != "" || orgName != "" {
+		b.desktopEmail = email
+		b.desktopOrgID = orgID
+		b.desktopOrgName = orgName
+	}
+	if machineID != "" {
+		b.machineID = machineID
+		b.machineToken = machineID
+		b.machineType = "5"
+	}
+	b.label.Store(name + "(" + region.Name + ")")
+	return b
+}
+
+// SetDesktopRefreshHook installs a persistence callback invoked after a
+// successful device-token refresh. The account store uses it to persist the
+// rotated access/refresh pair; a failure to persist must not break the
+// in-memory session.
+func (b *OpenAiBridge) SetDesktopRefreshHook(fn func(accessToken, refreshToken string, expiresAtMs, refreshExpiresAtMs int64)) {
+	b.mu.Lock()
+	b.desktopRefreshHook = fn
+	b.mu.Unlock()
 }
 
 // maxUpstreamConcurrency returns the per-PAT limit on concurrent upstream
