@@ -81,11 +81,11 @@ func (b *OpenAiBridge) bootstrapSession(ctx context.Context) error {
 	return nil
 }
 
-// enablePATAppTransport switches a PAT bridge to the app gateway when the
-// auth WASM helper can produce the app's runtime fields. The job token jt is
-// the app's security_oauth_token; a legacy COSY identity is not accepted at
-// the app endpoint for a job token. Failure keeps the existing legacy
-// transport instead of failing the account.
+// enablePATAppTransport switches a PAT bridge to the app gateway by
+// generating the app's runtime auth fields in Go. The job token jt is the
+// app's security_oauth_token; a legacy COSY identity is not accepted at the
+// app endpoint for a job token. Failure keeps the existing legacy transport
+// instead of failing the account.
 func (b *OpenAiBridge) enablePATAppTransport(ctx context.Context, jt map[string]interface{}) {
 	b.appAuthReady.Store(false)
 	if b.Region == nil || b.Region.AppChatBase == "" {
@@ -96,7 +96,7 @@ func (b *OpenAiBridge) enablePATAppTransport(ctx context.Context, jt map[string]
 	if uid == "" || securityToken == "" {
 		return
 	}
-	info, key, err := auth.GenerateAppRuntimeFields(ctx, uid, securityToken, b.desktopOrgID, nil, true)
+	info, key, err := auth.GenerateAppRuntimeFields(uid, securityToken, b.desktopOrgID, nil, true)
 	if err != nil {
 		log.Printf("[bridge] PAT app transport unavailable (%v); keeping legacy transport", err)
 		return
@@ -109,14 +109,14 @@ func (b *OpenAiBridge) enablePATAppTransport(ctx context.Context, jt map[string]
 }
 
 // enableDesktopAppRuntime replaces the legacy COSY identity used by the first
-// desktop implementation with the exact app runtime fields (same WASM as PAT).
-// The helper is optional: if Node or the WASM is unavailable, the old identity
-// is still accepted by the server and remains in place.
+// desktop implementation with the exact app runtime fields (the same Go
+// implementation as PAT). Generation can only fail on a local crypto error;
+// the old identity remains in place as a defensive fallback.
 func (b *OpenAiBridge) enableDesktopAppRuntime(ctx context.Context) {
 	if !b.useAppProtocol() {
 		return
 	}
-	info, key, err := auth.GenerateAppRuntimeFields(ctx, b.desktopUID, b.pat, b.desktopOrgID, nil, true)
+	info, key, err := auth.GenerateAppRuntimeFields(b.desktopUID, b.pat, b.desktopOrgID, nil, true)
 	if err != nil {
 		log.Printf("[bridge] desktop app runtime fields unavailable (%v); keeping legacy COSY identity", err)
 		return

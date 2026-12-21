@@ -1,103 +1,67 @@
 package auth
 
 import (
-	"bytes"
-	"context"
+	"crypto/rand"
+	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
-	"os"
-	"os/exec"
-	"path/filepath"
 	"strings"
-	"time"
 )
 
-// appRuntimeFieldsRequest is the input accepted by the app's
-// generate_runtime_auth_fields WASM function. The output is written into the
-// app COSY payload as info/key; it is needed when a PAT-issued job token is
-// used against the desktop app gateway.
-type appRuntimeFieldsRequest struct {
-	UID                string   `json:"uid"`
-	SecurityOauthToken string   `json:"security_oauth_token"`
+// appRuntimeIdentity is the plaintext the Qoder app encrypts into the COSY
+// info field. Keys are in sorted order because the reference implementation
+// (the app's auth WASM / the Qoder/QwenWork COSY protocol) serializes the JSON
+// alphabetically. The server parses it as JSON, but keeping the exact byte
+// layout avoids any accidental protocol drift.
+type appRuntimeIdentity struct {
+	DataPolicyAgreed   bool     `json:"data_policy_agreed"`
 	OrganizationID     string   `json:"organization_id"`
 	OrganizationTags   []string `json:"organization_tags"`
-	DataPolicyAgreed   bool     `json:"data_policy_agreed"`
+	SecurityOauthToken string   `json:"security_oauth_token"`
+	UID                string   `json:"uid"`
 }
 
-// GenerateAppRuntimeFields asks the Qoder auth WASM (through the small Node
-// helper in scripts/) to produce the app's encrypt_user_info/key pair from a
-// job token. The helper reads the WASM from the installed Qoder.app unless
-// QODER_AUTH_WASM is set. It is only called once per PAT bootstrap/renew.
-func GenerateAppRuntimeFields(ctx context.Context, uid, securityOAuthToken, organizationID string, organizationTags []string, dataPolicyAgreed bool) (string, string, error) {
+// GenerateAppRuntimeFields builds the two runtime auth fields the Qoder
+// desktop app uses in COSY (encrypt_user_info and key). This is the same
+// algorithm as the app's generate_runtime_auth_fields WASM function:
+//
+//	key  = 16 random ASCII hex chars
+//	info = AES-128-CBC(PKCS#7) of the sorted identity JSON, IV = key
+//	rsa  = RSA PKCS#1 v1.5(key) with the Qoder gateway public key
+//
+// The server accepts this for both a desktop access token and a PAT-issued
+// job token. Implementing it locally removes the need for Node or an installed
+// Qoder.app on the server.
+func GenerateAppRuntimeFields(uid, securityOAuthToken, organizationID string, organizationTags []string, dataPolicyAgreed bool) (string, string, error) {
 	if strings.TrimSpace(uid) == "" || strings.TrimSpace(securityOAuthToken) == "" {
 		return "", "", fmt.Errorf("runtime auth fields require uid and security token")
 	}
-	helper, err := findRuntimeFieldsHelper()
-	if err != nil {
-		return "", "", err
+	if organizationTags == nil {
+		organizationTags = []string{}
 	}
-	node, err := exec.LookPath("node")
-	if err != nil {
-		return "", "", fmt.Errorf("node is required for Qoder app PAT signing: %w", err)
-	}
-	if ctx == nil {
-		ctx = context.Background()
-	}
-	ctx, cancel := context.WithTimeout(ctx, 25*time.Second)
-	defer cancel()
-	input, err := json.Marshal(appRuntimeFieldsRequest{
-		UID: uid, SecurityOauthToken: securityOAuthToken, OrganizationID: organizationID,
-		OrganizationTags: organizationTags, DataPolicyAgreed: dataPolicyAgreed,
+	plain, err := json.Marshal(appRuntimeIdentity{
+		DataPolicyAgreed:   dataPolicyAgreed,
+		OrganizationID:     organizationID,
+		OrganizationTags:   organizationTags,
+		SecurityOauthToken: securityOAuthToken,
+		UID:                uid,
 	})
 	if err != nil {
 		return "", "", err
 	}
-	cmd := exec.CommandContext(ctx, node, helper)
-	cmd.Stdin = bytes.NewReader(input)
-	var stdout, stderr bytes.Buffer
-	cmd.Stdout = &stdout
-	cmd.Stderr = &stderr
-	if err := cmd.Run(); err != nil {
-		detail := strings.TrimSpace(stderr.String())
-		if len(detail) > 300 {
-			detail = detail[:300]
-		}
-		return "", "", fmt.Errorf("Qoder app runtime auth helper failed: %v %s", err, detail)
+	random := make([]byte, 8)
+	if _, err := rand.Read(random); err != nil {
+		return "", "", err
 	}
-	var out struct {
-		EncryptUserInfo string `json:"encrypt_user_info"`
-		Key             string `json:"key"`
+	key := []byte(hex.EncodeToString(random)) // 16 ASCII bytes
+	encrypted, err := aesEncrypt(plain, key)
+	if err != nil {
+		return "", "", err
 	}
-	if err := json.Unmarshal(stdout.Bytes(), &out); err != nil {
-		return "", "", fmt.Errorf("Qoder app runtime auth helper returned invalid JSON: %w", err)
+	rsaKey, err := rsaEncrypt(key)
+	if err != nil {
+		return "", "", err
 	}
-	if out.EncryptUserInfo == "" || out.Key == "" {
-		return "", "", fmt.Errorf("Qoder app runtime auth helper returned empty fields")
-	}
-	return out.EncryptUserInfo, out.Key, nil
-}
-
-// findRuntimeFieldsHelper locates the Node helper next to the binary (or in
-// the repository checkout when running via `go run`/tests).
-func findRuntimeFieldsHelper() (string, error) {
-	if p := strings.TrimSpace(os.Getenv("QODER_RUNTIME_FIELDS_HELPER")); p != "" {
-		if info, err := os.Stat(p); err == nil && !info.IsDir() {
-			return p, nil
-		}
-		return "", fmt.Errorf("QODER_RUNTIME_FIELDS_HELPER does not exist: %s", p)
-	}
-	candidates := []string{"scripts/qoder_runtime_fields.mjs"}
-	if exe, err := os.Executable(); err == nil {
-		dir := filepath.Dir(exe)
-		candidates = append(candidates,
-			filepath.Join(dir, "scripts", "qoder_runtime_fields.mjs"),
-			filepath.Join(dir, "..", "scripts", "qoder_runtime_fields.mjs"),
-		)
-	}
-	for _, p := range candidates {
-		if info, err := os.Stat(p); err == nil && !info.IsDir() {
-			return p, nil
-		}
-	}
-	return "", fmt.Errorf("Qoder app runtime helper not found (expected scripts/qoder_runtime_fields.mjs)")
+	return base64.StdEncoding.EncodeToString(encrypted), base64.StdEncoding.EncodeToString(rsaKey), nil
 }
