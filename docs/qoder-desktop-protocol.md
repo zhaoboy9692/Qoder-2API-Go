@@ -292,13 +292,14 @@ POST /algo/api/v2/service/pro/sse/agent_chat_generation
 
 ### 7.4 纯 Go UMID 设备指纹（无 helper / 无客户端）
 
-`auth/umid_pure.go` 直接实现 Alibaba SecurityGuard UMID 协议：
+`auth/umid_pure.go` 直接实现官方 macOS arm64 `runtime-info 1.1.2` 的 Alibaba SecurityGuard UMID 协议：
 
-- 按账号 UID 生成稳定的虚拟 Linux 设备 profile，编码为四个 `cfcd` 段；
-- 以 `runtime-info 1.5.0` 的报文格式做 `zlib + AES-128-CBC`（官方 10 组 AES key）并 POST 到 `repPc.json`；
+- 按账号 UID 确定性派生稳定的高仿真 Apple Silicon Mac 硬件画像（Apple OUI 带冒号 MAC、`*.local` 主机名、10 位 Apple 序列号、大写硬件 UUID、机型/分辨率/磁盘与内存字节数、`arm64`、持久化时间戳，共 44 项 `0x1b` 字段）；
+- 完整实现 `0x1a`（支持首次 `[""]` 与续期 `[prevToken, 32B nonce]` 7 块动态编码）、`0x1b`、`0x1c`（5 空槽位）、`0x1d`（macOS `["", "{}", ""]`）四套块编解码器，每次请求随机生成 AES `keyIdx`（0..9）与 4 段 `mask`；
+- 以 `zlib + AES-128-CBC`（官方 10 组 AES key）POST 到 `https://pum.m.alibaba.com/repPc.json?e=1002&pn=runtime-info&os=7&sv=1.1.2&pv=NA&pt=1`（代理/海外不可达时自动回退至 `http://us-pum.alibabachengdun.com/repPc.json?...`）；
 - 解密返回的 `dt` 得到 `eeid`（即 `machineToken`，`P1gA…` 88 字符）；
 - 用标准 XXH64 派生 `machineType`（8hex + `91` + 8hex）和 `machineCode`（8hex + `00` + 8hex）；
-- 按 UID 缓存 12 小时。已用真实 helper 的 token/type/code 向量验证派生结果逐位一致。
+- 按 UID 缓存 12 小时。已用真实 helper 向量及线上主备端点换票验证通过。
 
 该路径不调用 `/Applications/Qoder.app`、不执行 `runtime-info`、不需要 Node/Qoder CLI。唯一网络依赖是 Alibaba UMID 收集端点；不可达时签到省略机器头。`QODER_RUNTIME_INFO` 仍可作为可选的外部 helper 覆盖。
 
