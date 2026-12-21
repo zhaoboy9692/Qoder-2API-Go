@@ -21,8 +21,6 @@ import (
 	"encoding/json"
 	"os"
 	"os/exec"
-	"path/filepath"
-	"runtime"
 	"strings"
 	"time"
 )
@@ -40,39 +38,16 @@ func (r *RiskIdentity) Valid() bool {
 	return r != nil && r.MachineToken != "" && r.MachineType != "" && r.MachineCode != ""
 }
 
-// runtimeInfoCandidates lists the known install locations of the umid helper.
-func runtimeInfoCandidates() []string {
-	var out []string
-	switch runtime.GOOS {
-	case "darwin":
-		out = append(out,
-			"/Applications/Qoder CN.app/Contents/Resources/umid/runtime-info",
-			"/Applications/Qoder.app/Contents/Resources/umid/runtime-info",
-		)
-	case "windows":
-		if local := os.Getenv("LOCALAPPDATA"); local != "" {
-			out = append(out,
-				filepath.Join(local, "Programs", "Qoder CN", "resources", "umid", "runtime-info.exe"),
-				filepath.Join(local, "Programs", "Qoder", "resources", "umid", "runtime-info.exe"),
-			)
-		}
+// runtimeInfoOverride returns an explicitly configured helper path, if any.
+// The server no longer depends on Qoder.app: the platform helper is embedded in
+// runtime_embed.go and materialized to the user cache on demand.
+func runtimeInfoOverride() string {
+	p := strings.TrimSpace(os.Getenv("QODER_RUNTIME_INFO"))
+	if p == "" {
+		return ""
 	}
-	// Optional explicit override (tests, custom installs).
-	if p := strings.TrimSpace(os.Getenv("QODER_RUNTIME_INFO")); p != "" {
-		out = append([]string{p}, out...)
-	}
-	return out
-}
-
-// findRuntimeInfo returns the first existing helper path, or "".
-func findRuntimeInfo() string {
-	for _, p := range runtimeInfoCandidates() {
-		if p == "" {
-			continue
-		}
-		if info, err := os.Stat(p); err == nil && !info.IsDir() {
-			return p
-		}
+	if info, err := os.Stat(p); err == nil && !info.IsDir() {
+		return p
 	}
 	return ""
 }
@@ -114,11 +89,20 @@ func readRiskIdentityExec(ctx context.Context, exe string) *RiskIdentity {
 	return id
 }
 
-// ReadRiskIdentity locates the Qoder umid helper and returns the genuine device
-// fingerprint. Returns nil when the helper is missing or unusable.
+// ReadRiskIdentity returns the genuine UMID device fingerprint. It first
+// honors QODER_RUNTIME_INFO (custom helper), then falls back to the platform
+// helper embedded in the Go binary. The embedded helper is the same native
+// SGSDK bridge that Qoder's CLI/app ships; no Qoder.app installation is
+// required on the server. Returns nil on unsupported platforms or if the
+// helper cannot produce a valid payload.
 func ReadRiskIdentity(ctx context.Context) *RiskIdentity {
-	exe := findRuntimeInfo()
-	if exe == "" {
+	if exe := runtimeInfoOverride(); exe != "" {
+		if id := readRiskIdentityExec(ctx, exe); id != nil {
+			return id
+		}
+	}
+	exe, err := materializeEmbeddedRuntimeInfo()
+	if err != nil {
 		return nil
 	}
 	return readRiskIdentityExec(ctx, exe)

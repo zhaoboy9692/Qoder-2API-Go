@@ -72,7 +72,7 @@ docker build --build-arg VERSION=$(git describe --tags --always --dirty 2>/dev/n
 docker run -d -p 10081:10081 -v qoder2api-data:/app/data -e QODER_DATA_PATH=/app/data/data.json qoder2api
 ```
 
-> 服务端部署不需要安装 Node 或 Qoder 桌面 App：Qoder 0.6.11 的登录、模型列表、App 协议聊天以及 PAT 的 runtime auth 字段都由 Go 原生实现。唯一例外是可选的签到真实设备指纹 helper（见 4.2 节），缺失时签到会跳过机器头，不影响 API 使用。
+> 服务端部署不需要安装 Node、Qoder 桌面 App 或 Qoder CLI：Qoder 0.6.11 的登录、模型列表、App 协议聊天以及 PAT 的 runtime auth 字段都由 Go 原生实现。签到所需的真实设备指纹 SGSDK helper 已内嵌在二进制中，覆盖 linux/amd64、linux/arm64、darwin/arm64（见 4.2 节）；其他平台缺失时签到会跳过机器头，不影响 API 使用。
 
 ### 方式三：下载预编译二进制
 
@@ -128,7 +128,7 @@ scripts/service.sh update     # 重新构建二进制并重启
 | `QODER_MAX_CONCURRENCY` | `1` | 单 PAT 同时发往上游的聊天请求数上限；超出部分本地排队等待。调大会提升吞吐，但超过 Qoder 账号的并发窗口时网关会拒绝请求（业务码 10605） |
 | `QODER_LOG_RETENTION_DAYS` | `90` | 请求日志保留天数，范围 1-3650；超期条目自动删除。设置后管理面板中不可修改 |
 | `QODER_LOG_MAX_ENTRIES` | `2000` | 请求日志条数上限，范围 100-100000；超限时自动删除最旧条目，与保留天数同时生效。设置后管理面板中不可修改 |
-| `QODER_RUNTIME_INFO` | 空 | 覆盖签到用设备指纹 helper 的路径（标准输出 `machineToken/machineType/machineCode`）。未安装 Qoder 桌面 App 时用于提供真实指纹 |
+| `QODER_RUNTIME_INFO` | 空 | 覆盖签到用设备指纹 helper 的路径（标准输出 `machineToken/machineType/machineCode`）。默认使用二进制内嵌的 helper |
 | `QODER_CORS_ORIGINS` | 空（用面板配置） | 允许跨域访问 `/v1/*` 与 `/health` 的来源：`*` 表示任意来源，或逗号分隔的完整 Origin（如 `https://app.example.com`）。设置后覆盖管理面板「设置 → 跨域（CORS）」里的开关与来源，并锁定面板编辑；未设置时以面板配置为准。自动处理 `OPTIONS` 预检；管理后台接口不参与 CORS。无法解析的条目启动时打印 `WARN` |
 
 > 两个超时也可在管理面板「设置 → 超时配置」中修改，保存后即时生效（无需重启）。响应超时只约束上游「开始响应」，不会截断已经建立的流。
@@ -280,11 +280,11 @@ curl http://localhost:10081/v1/chat/completions \
 - **结果三态**：`success`（本次领到积分）/ `already`（今日已签）/ `skipped`（今天没有可签到活动）。真正的失败单独记为 `error`，并把原因写入 `last_checkin_msg`（悬停在「最近结果」上可见）。
 - **调度**：后台每分钟检查一次，到点后按账号 ID 抖动几秒，避免整池同时打接口。同一天已成功 / 已签 / 无活动的不再重试（`skipped` 属于有意不重试：活动未开放时反复请求没有意义）；失败的在 30 分钟内不重试，之后每轮检查都会再试一次（仍在当天内）。
 - **区域**：两区域的签到端点都使用 OpenAPI 令牌（`jt-`，自动换取并刷新）；遇到 401 会强制刷新后重试一次。
-- **设备指纹**：上游对机器头很敏感——携带一整套**派生**（非真实）机器头会被当作非官方客户端，「每天领 100 Credits」活动被静默过滤。因此程序只在能读到已安装 Qoder 桌面 App 的真实指纹时才发送六个机器头（Windows：`%LOCALAPPDATA%\Programs\Qoder[ CN]\resources\umid\runtime-info.exe`；macOS：`/Applications/Qoder[ CN].app/Contents/Resources/umid/runtime-info`）；读不到时一个机器头都不发，同样能领到每日积分。
+- **设备指纹**：上游对机器头很敏感——携带一整套**派生**（非真实）机器头会被当作非官方客户端，「每天领 100 Credits」活动被静默过滤。因此程序默认执行**内嵌的 Qoder UMID `runtime-info` SGSDK helper**（linux/amd64、linux/arm64、darwin/arm64），拿到真实 `machineToken/machineType/machineCode` 后才发送六个机器头；也支持用 `QODER_RUNTIME_INFO` 覆盖 helper 路径。读不到真实指纹时一个机器头都不发，同样能领到每日积分。
 
 > 🕒 **时区**：签到时间按**服务器本地时间**解释，Docker 镜像默认 `TZ=Asia/Shanghai`。国际版账号若希望按本地「新的一天」签到，请把容器的 `TZ` 改成自己的时区。
 
-> ⚠️ **已知限制**：未安装 Qoder 桌面 App 的机器（典型是 Docker / Linux 服务器，目前没有 Linux 候选路径）拿不到真实指纹，此时签到不发送任何机器头，通用「每日领 100 Credits」活动可正常领取；仅设备定向活动是否受影响未验证。如需真实指纹，可用 `QODER_RUNTIME_INFO` 指向一个可执行 helper，其标准输出为 `{"machineToken":"…","machineType":"…","machineCode":"…"}`。
+> ⚠️ **平台说明**：二进制内嵌了 linux/amd64、linux/arm64、darwin/arm64 的 UMID helper，这些平台不需要安装 Qoder.app。其他平台（如 Windows、darwin/x64）未内嵌 helper 时，签到不发送任何机器头，通用「每日领 100 Credits」活动仍可正常领取；也可用 `QODER_RUNTIME_INFO` 指向外部 helper，其标准输出为 `{"machineToken":"…","machineType":"…","machineCode":"…"}`。Linux 内嵌 helper 依赖 glibc + libstdc++6（Docker 镜像已改用 Debian 并安装）；直接跑裸二进制时若缺 libstdc++，签到会退回不带机器头。
 
 ### 5. 思考强度与参数透传（verbatim 原则）
 

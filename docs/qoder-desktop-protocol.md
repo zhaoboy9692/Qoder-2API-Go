@@ -233,7 +233,7 @@ POST /algo/api/v2/service/pro/sse/agent_chat_generation
 - `machineToken` 是原生 SGSDK 产生的真实设备令牌，`machineType` 由同一个 helper 返回，不能随意伪造。
 - machine_id 会持久化，CLI 的登录 URL 和聊天 COSY 头都带同一个 ID。
 - CLI 聊天请求中实际观察到 `Cosy-MachineId=<machine_id>`、`Cosy-MachineToken=<machine_id>`、`Cosy-MachineType=5`；用户状态接口则使用真实的 SGSDK `machineToken`/`machineType`。
-- 本仓库聊天链路复用了 CLI 的 machine_id 和设备字段，模型列表、聊天、账号状态查询均成功；`runtime-info` 仍保留给签到等对设备头更敏感的接口。
+- 本仓库聊天链路复用了 CLI 的 machine_id 和设备字段，模型列表、聊天、账号状态查询均成功；`runtime-info` 由二进制内嵌 helper 提供，用于签到等对设备头更敏感的接口。
 - 桌面登录的 `machine_id` 由本地生成并随账号持久化，后续聊天使用同一个 ID。没有把随机值伪装成 SGSDK 的 machineToken。
 
 ## 7. App 0.6.11 工作进程：真实 WASM 协议与 qsvr 的区别
@@ -288,7 +288,7 @@ POST /algo/api/v2/service/pro/sse/agent_chat_generation
 
 该 Go 实现已在 PAT app 传输上实测通过（与之前 WASM 生成字段的请求行为一致），因此服务端只需要 Go 二进制，不需要 Node、Qoder.app 或外部 WASM。desktop 和 PAT 都用这组字段，只有本地生成返回错误时才保留防御性旧身份回退。
 
-唯一还保留的可选 `/Applications/Qoder.app/.../runtime-info` 调用是既有签到链路的真实设备指纹 helper；它不影响登录/模型/聊天，缺席时签到会退化为不带机器头，并可用 `QODER_RUNTIME_INFO` 指定自定义 helper。
+签到所需的 UMID `runtime-info` SGSDK helper 已内嵌到二进制（linux/amd64、linux/arm64、darwin/arm64），运行时写入私有缓存并执行；不再扫描 `/Applications/Qoder.app`，也不需要安装 Qoder.app/CLI。其他平台可用 `QODER_RUNTIME_INFO` 指定外部 helper；不提供时签到退化为不带机器头，不影响登录/模型/聊天。Linux helper 依赖 glibc + libstdc++6；Docker 最终镜像已改为 Debian 并安装该库。
 
 ## 8. 适配改动
 
