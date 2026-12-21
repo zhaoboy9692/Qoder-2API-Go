@@ -72,6 +72,8 @@ docker build --build-arg VERSION=$(git describe --tags --always --dirty 2>/dev/n
 docker run -d -p 10081:10081 -v qoder2api-data:/app/data -e QODER_DATA_PATH=/app/data/data.json qoder2api
 ```
 
+> 服务端部署不需要安装 Node 或 Qoder 桌面 App：Qoder 0.6.11 的登录、模型列表、App 协议聊天以及 PAT 的 runtime auth 字段都由 Go 原生实现。唯一例外是可选的签到真实设备指纹 helper（见 4.2 节），缺失时签到会跳过机器头，不影响 API 使用。
+
 ### 方式三：下载预编译二进制
 
 前往 [Releases](https://github.com/EchoPing07/Qoder-2API-Go/releases) 下载对应平台的二进制文件，直接运行即可。
