@@ -1320,8 +1320,8 @@ func (a *Admin) handleStats(w http.ResponseWriter, r *http.Request) {
 // --- Logs endpoint ---
 
 // handleLogs serves GET /admin/api/logs: a paginated, filterable request log.
-// Query params: model (substring), key_id (exact), status ("error" or a code),
-// page, page_size.
+// Query params: model (substring), key_id (exact), account_id (exact),
+// status ("error" or a code), page, page_size.
 func (a *Admin) handleLogs(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
 		writeJSONError(w, 405, "方法不允许")
@@ -1333,10 +1333,11 @@ func (a *Admin) handleLogs(w http.ResponseWriter, r *http.Request) {
 	}
 	q := r.URL.Query()
 	f := logs.Filter{
-		Model:    strings.TrimSpace(q.Get("model")),
-		KeyID:    strings.TrimSpace(q.Get("key_id")),
-		Page:     atoiDefault(q.Get("page"), 1),
-		PageSize: atoiDefault(q.Get("page_size"), 20),
+		Model:     strings.TrimSpace(q.Get("model")),
+		KeyID:     strings.TrimSpace(q.Get("key_id")),
+		AccountID: strings.TrimSpace(q.Get("account_id")),
+		Page:      atoiDefault(q.Get("page"), 1),
+		PageSize:  atoiDefault(q.Get("page_size"), 20),
 	}
 	switch v := q.Get("status"); v {
 	case "error":

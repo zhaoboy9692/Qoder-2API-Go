@@ -800,9 +800,9 @@ func TestLogsEndpoint(t *testing.T) {
 func TestLogsEndpointFilters(t *testing.T) {
 	s := tempStore(t)
 	rec := logs.NewRecorder(nil, 90, 2000)
-	rec.Record(&logs.LogEntry{KeyID: "k1", Model: "Qwen3.7-Max", StatusCode: 200})
-	rec.Record(&logs.LogEntry{KeyID: "k2", Model: "Qwen3.7-Max", StatusCode: 429, ErrorMsg: "busy"})
-	rec.Record(&logs.LogEntry{KeyID: "k1", Model: "DeepSeek-V4-Pro", StatusCode: 200})
+	rec.Record(&logs.LogEntry{KeyID: "k1", AccountID: "acc-1", Model: "Qwen3.7-Max", StatusCode: 200})
+	rec.Record(&logs.LogEntry{KeyID: "k2", AccountID: "acc-2", Model: "Qwen3.7-Max", StatusCode: 429, ErrorMsg: "busy"})
+	rec.Record(&logs.LogEntry{KeyID: "k1", AccountID: "acc-1", Model: "DeepSeek-V4-Pro", StatusCode: 200})
 	a := New(s, func(ctx context.Context) []string { return nil }, nil, rec)
 
 	get := func(qs string) int {
@@ -824,6 +824,21 @@ func TestLogsEndpointFilters(t *testing.T) {
 	}
 	if got := get("?key_id=k1"); got != 2 {
 		t.Errorf("key filter: total = %d, want 2", got)
+	}
+	if got := get("?account_id=acc-2"); got != 1 {
+		t.Errorf("account filter: total = %d, want 1", got)
+	}
+	if got := get("?account_id=acc-1"); got != 2 {
+		t.Errorf("account filter shared: total = %d, want 2", got)
+	}
+	if got := get("?account_id=acc-1&key_id=k2"); got != 0 {
+		t.Errorf("account+key filter: total = %d, want 0", got)
+	}
+	if got := get("?account_id=acc-1&model=deepseek"); got != 1 {
+		t.Errorf("account+model filter: total = %d, want 1", got)
+	}
+	if got := get("?account_id=unknown"); got != 0 {
+		t.Errorf("unknown account filter: total = %d, want 0", got)
 	}
 	if got := get("?status=error"); got != 1 {
 		t.Errorf("error filter: total = %d, want 1", got)

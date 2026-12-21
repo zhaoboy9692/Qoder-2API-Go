@@ -733,6 +733,22 @@ func TestQuotaSummaryOnlyCountsAvailablePools(t *testing.T) {
 	}
 }
 
+// Same Qoder account logged in via both desktop (Qoder) and PAT shares the
+// same UID + region and therefore the same quota pool; poolAccountRows must
+// deduplicate by UID + region so total remaining credits are not double-counted.
+func TestPoolAccountRowsDeduplicateByUIDAndRegion(t *testing.T) {
+	src := statsPageJS(t)
+	for _, want := range []string{
+		"const uid = (a.uid || '').trim();",
+		"'uid:' + uid + '@' + region",
+		"合并",
+	} {
+		if !strings.Contains(src, want) {
+			t.Errorf("poolAccountRows 必须按 uid+region 合并同账号额度；缺少 %q", want)
+		}
+	}
+}
+
 // The stats page must show what this service itself was charged, apart from the
 // account-wide pools (which include IDE/CLI traffic). The average divides by
 // billed_requests, not the request counter, which holds failures and uncharged

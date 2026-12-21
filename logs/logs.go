@@ -36,15 +36,16 @@ type LogEntry struct {
 	CreatedAt        int64   `json:"created_at"`
 }
 
-// Filter is a log query. Model matches as a substring, KeyID exactly. For
-// Status, >0 matches that client status code, <0 matches "errors only"
-// (>= 400 or a non-empty error message) and 0 disables the filter.
+// Filter is a log query. Model matches as a substring, KeyID and AccountID
+// exactly. For Status, >0 matches that client status code, <0 matches "errors
+// only" (>= 400 or a non-empty error message) and 0 disables the filter.
 type Filter struct {
-	Model    string
-	KeyID    string
-	Status   int
-	Page     int
-	PageSize int
+	Model     string
+	KeyID     string
+	AccountID string
+	Status    int
+	Page      int
+	PageSize  int
 }
 
 // Result is a page of query output. Entries are newest first.
@@ -172,6 +173,9 @@ func (r *Recorder) Query(f Filter) Result {
 			continue
 		}
 		if f.KeyID != "" && e.KeyID != f.KeyID {
+			continue
+		}
+		if f.AccountID != "" && e.AccountID != f.AccountID {
 			continue
 		}
 		if f.Status > 0 && e.StatusCode != f.Status {

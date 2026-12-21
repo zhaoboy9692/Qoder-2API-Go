@@ -14,6 +14,10 @@
               <option value="">全部密钥</option>
               <template x-for="k in keys" :key="k.id"><option :value="k.id" x-text="k.note || k.id"></option></template>
             </select>
+            <select class="select select-sm" style="width:160px" x-model="logFilter.account_id" @change="loadLogs(1)">
+              <option value="">全部账号</option>
+              <template x-for="a in accounts" :key="a.id"><option :value="a.id" x-text="a.note || a.nick_name || a.user_name || a.id.slice(0,8)"></option></template>
+            </select>
             <select class="select select-sm" style="width:130px" x-model="logFilter.status" @change="loadLogs(1)">
               <option value="">全部状态</option>
               <option value="error">仅失败</option>

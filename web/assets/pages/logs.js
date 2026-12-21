@@ -3,7 +3,7 @@ PAGE('logs', {
   realtime: true,
 
   /* ── 日志 ── */
-  /* 模型筛选走防抖（模糊输入），密钥/状态筛选切换即查；密钥下拉复用 keys 页的 loadKeys。 */
+  /* 模型筛选走防抖（模糊输入），账号/密钥/状态筛选切换即查；密钥/账号下拉复用 keys/token 页的 loadKeys/loadAccounts。 */
   loadLogsDebounced(){
     clearTimeout(this._logT);
     this._logT = setTimeout(()=>this.loadLogs(1), 500);
@@ -14,6 +14,7 @@ PAGE('logs', {
     const qs = new URLSearchParams({page, page_size:this.logPageSize});
     if(f.model) qs.set('model', f.model);
     if(f.key_id) qs.set('key_id', f.key_id);
+    if(f.account_id) qs.set('account_id', f.account_id);
     if(f.status) qs.set('status', f.status);
     try{
       const r = await this.api('/admin/api/logs?'+qs);
@@ -22,5 +23,5 @@ PAGE('logs', {
   },
 
   /* ── 进场：本页所需数据（realtime：进入即刷新，见 app.js enter()） ── */
-  load(){ this.loadKeys(); this.loadLogs(1); },
+  load(){ this.loadKeys(); this.loadAccounts(); this.loadLogs(1); },
 });

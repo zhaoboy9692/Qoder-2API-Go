@@ -61,9 +61,9 @@ func TestQueryFilters(t *testing.T) {
 	// Base a live instant: explicit CreatedAt values must survive the
 	// retention window (a 1970 timestamp would be pruned on insert).
 	base := time.Now().Unix()
-	r.Record(&LogEntry{Model: "Qwen3.7-Max", KeyID: "k1", StatusCode: 200, CreatedAt: base + 1})
-	r.Record(&LogEntry{Model: "DeepSeek-V4-Pro", KeyID: "k2", StatusCode: 400, ErrorMsg: "bad param", CreatedAt: base + 2})
-	r.Record(&LogEntry{Model: "Qwen3.7-Plus", KeyID: "k1", StatusCode: 200, CreatedAt: base + 3})
+	r.Record(&LogEntry{Model: "Qwen3.7-Max", KeyID: "k1", AccountID: "acc-1", StatusCode: 200, CreatedAt: base + 1})
+	r.Record(&LogEntry{Model: "DeepSeek-V4-Pro", KeyID: "k2", AccountID: "acc-2", StatusCode: 400, ErrorMsg: "bad param", CreatedAt: base + 2})
+	r.Record(&LogEntry{Model: "Qwen3.7-Plus", KeyID: "k1", AccountID: "acc-1", StatusCode: 200, CreatedAt: base + 3})
 
 	cases := []struct {
 		name  string
@@ -72,9 +72,14 @@ func TestQueryFilters(t *testing.T) {
 	}{
 		{"model substring case-insensitive", Filter{Model: "qwen"}, []string{"Qwen3.7-Plus", "Qwen3.7-Max"}},
 		{"key id exact", Filter{KeyID: "k1"}, []string{"Qwen3.7-Plus", "Qwen3.7-Max"}},
+		{"account id exact", Filter{AccountID: "acc-2"}, []string{"DeepSeek-V4-Pro"}},
+		{"account id shared", Filter{AccountID: "acc-1"}, []string{"Qwen3.7-Plus", "Qwen3.7-Max"}},
+		{"account id no match", Filter{AccountID: "acc-9"}, nil},
 		{"status exact", Filter{Status: 400}, []string{"DeepSeek-V4-Pro"}},
 		{"errors only includes 4xx and msg", Filter{Status: -1}, []string{"DeepSeek-V4-Pro"}},
 		{"combined", Filter{Model: "qwen", KeyID: "k1", Status: 200}, []string{"Qwen3.7-Plus", "Qwen3.7-Max"}},
+		{"combined with account id", Filter{Model: "qwen", KeyID: "k1", AccountID: "acc-1", Status: 200}, []string{"Qwen3.7-Plus", "Qwen3.7-Max"}},
+		{"account id excludes other accounts", Filter{KeyID: "k1", AccountID: "acc-2"}, nil},
 		{"no match", Filter{Model: "gpt"}, nil},
 	}
 	for _, c := range cases {

@@ -88,24 +88,68 @@ PAGE('stats', {
     const statusKind = pool.available && remaining > 0 ? 'badge-ok' : (pool.available ? 'badge-err' : 'badge-muted');
     return Object.assign(pool, { used, total, remaining, ratio, statusText, statusKind });
   },
-    /* ── 多账号（负载均衡）视角：按账号逐行展示池内额度 ── */
+  /* ── 多账号（负载均衡）视角：按账号逐行展示池内额度（同 UID+区域 的 Qoder/PAT 凭据自动合并，避免重复统计） ── */
   get poolAccountRows(){
     const list = (this.stats||{}).pool_accounts || [];
-    return list.map(function(a){
-      const s = a.snapshot || {};
-      const failed = !!s.last_error;
-      const total = Number(s.total || 0);
-      const remaining = Number(s.remaining || 0);
+    const groups = [];
+    const byKey = {};
+    list.forEach(function(a){
+      const uid = (a.uid || '').trim();
+      const region = (a.region || 'cn').trim();
+      const key = uid ? ('uid:' + uid + '@' + region) : ('id:' + (a.id || ''));
+      if (!byKey[key]) {
+        byKey[key] = [];
+        groups.push(byKey[key]);
+      }
+      byKey[key].push(a);
+    });
+    return groups.map(function(members){
+      const evaluated = members.map(function(a){
+        const s = a.snapshot || {};
+        const failed = !!s.last_error;
+        const total = Number(s.total || 0);
+        const remaining = Number(s.remaining || 0);
+        const checkedAt = Number(s.checked_at || 0);
+        const available = !a.disabled && !failed && !s.is_exceeded && remaining > 0;
+        return { a, s, failed, total, remaining, checkedAt, available };
+      });
+      // 优先取可用且检测时间最新的快照，其次取检测时间最新的快照
+      evaluated.sort(function(x, y){
+        if (x.available !== y.available) return x.available ? -1 : 1;
+        if (x.checkedAt !== y.checkedAt) return y.checkedAt - x.checkedAt;
+        if (x.total !== y.total) return y.total - x.total;
+        return 0;
+      });
+      const best = evaluated[0];
+      const anyActive = evaluated.some(function(x){ return x.a.active; });
+      const allDisabled = evaluated.every(function(x){ return x.a.disabled; });
+      const anyAvailable = evaluated.some(function(x){ return x.available; });
+      const total = best.total;
+      const remaining = best.remaining;
       const used = total > 0 ? total - remaining : 0;
       const ratio = total > 0 ? Math.min(Math.max(used / total, 0), 1) : 0;
       let statusText = '可用', statusKind = 'badge-ok';
-      if (a.disabled) { statusText = '已停用'; statusKind = 'badge-muted'; }
-      else if (failed) { statusText = '检测失败'; statusKind = 'badge-err'; }
-      else if (s.is_exceeded || (total > 0 && remaining <= 0)) { statusText = '已耗尽'; statusKind = 'badge-err'; }
+      if (allDisabled) { statusText = '已停用'; statusKind = 'badge-muted'; }
+      else if (!anyAvailable && best.failed) { statusText = '检测失败'; statusKind = 'badge-err'; }
+      else if (!anyAvailable && (best.s.is_exceeded || (total > 0 && remaining <= 0))) { statusText = '已耗尽'; statusKind = 'badge-err'; }
+
+      let label;
+      if (members.length === 1) {
+        const a = members[0];
+        label = (a.active ? '主账号 · ' : '') + (a.note || a.pat_masked) + (a.disabled ? '（停用）' : '');
+      } else {
+        const modes = [];
+        if (members.some(function(m){ return m.auth_mode === 'desktop'; })) modes.push('Qoder');
+        if (members.some(function(m){ return m.auth_mode !== 'desktop'; })) modes.push('PAT');
+        const primary = members.find(function(m){ return m.nick_name || m.user_name || m.note; }) || members[0];
+        const baseName = primary.nick_name || primary.note || primary.user_name || primary.pat_masked;
+        const modeTag = modes.length ? modes.join('+') : (members.length + ' 凭证');
+        label = (anyActive ? '主账号 · ' : '') + baseName + '（' + modeTag + ' 合并）' + (allDisabled ? '（停用）' : '');
+      }
       return {
-        name: (a.active ? '主账号 · ' : '') + (a.note || a.pat_masked) + (a.disabled ? '（停用）' : ''),
+        name: label,
         used, total, remaining, ratio, statusText, statusKind,
-        available: !a.disabled && !failed && !s.is_exceeded && remaining > 0,
+        available: anyAvailable,
       };
     });
   },
