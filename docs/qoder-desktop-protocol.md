@@ -233,7 +233,7 @@ POST /algo/api/v2/service/pro/sse/agent_chat_generation
 - `machineToken` 是原生 SGSDK 产生的真实设备令牌，`machineType` 由同一个 helper 返回，不能随意伪造。
 - machine_id 会持久化，CLI 的登录 URL 和聊天 COSY 头都带同一个 ID。
 - CLI 聊天请求中实际观察到 `Cosy-MachineId=<machine_id>`、`Cosy-MachineToken=<machine_id>`、`Cosy-MachineType=5`；用户状态接口则使用真实的 SGSDK `machineToken`/`machineType`。
-- 本仓库聊天链路复用了 CLI 的 machine_id 和设备字段，模型列表、聊天、账号状态查询均成功；`runtime-info` 由二进制内嵌 helper 提供，用于签到等对设备头更敏感的接口。
+- 本仓库聊天链路复用了 CLI 的 machine_id 和设备字段，模型列表、聊天、账号状态查询均成功；签到等对设备头更敏感的接口使用 `auth/umid_pure.go` 的纯 Go UMID 协议。
 - 桌面登录的 `machine_id` 由本地生成并随账号持久化，后续聊天使用同一个 ID。没有把随机值伪装成 SGSDK 的 machineToken。
 
 ## 7. App 0.6.11 工作进程：真实 WASM 协议与 qsvr 的区别
@@ -288,7 +288,19 @@ POST /algo/api/v2/service/pro/sse/agent_chat_generation
 
 该 Go 实现已在 PAT app 传输上实测通过（与之前 WASM 生成字段的请求行为一致），因此服务端只需要 Go 二进制，不需要 Node、Qoder.app 或外部 WASM。desktop 和 PAT 都用这组字段，只有本地生成返回错误时才保留防御性旧身份回退。
 
-签到所需的 UMID `runtime-info` SGSDK helper 已内嵌到二进制（linux/amd64、linux/arm64、darwin/arm64），运行时写入私有缓存并执行；不再扫描 `/Applications/Qoder.app`，也不需要安装 Qoder.app/CLI。其他平台可用 `QODER_RUNTIME_INFO` 指定外部 helper；不提供时签到退化为不带机器头，不影响登录/模型/聊天。Linux helper 依赖 glibc + libstdc++6；Docker 最终镜像已改为 Debian 并安装该库。
+签到所需的 UMID 机器指纹由 `auth/umid_pure.go` 的纯 Go 协议生成，不执行任何 helper、不扫描 `/Applications/Qoder.app`、不需要 Node/Qoder.app/Qoder CLI。协议按账号 UID 生成稳定虚拟设备 profile，POST 到 Alibaba `repPc.json` 获取 `eeid`（`machineToken`），再用 XXH64 派生 `machineType/machineCode`（类型标记 91、代码标记 00），缓存 12 小时。`QODER_RUNTIME_INFO` 仍可作为可选外部 helper 覆盖。取票端点不可达时签到退化为不带机器头，不影响登录/模型/聊天。
+
+### 7.4 纯 Go UMID 设备指纹（无 helper / 无客户端）
+
+`auth/umid_pure.go` 直接实现 Alibaba SecurityGuard UMID 协议：
+
+- 按账号 UID 生成稳定的虚拟 Linux 设备 profile，编码为四个 `cfcd` 段；
+- 以 `runtime-info 1.5.0` 的报文格式做 `zlib + AES-128-CBC`（官方 10 组 AES key）并 POST 到 `repPc.json`；
+- 解密返回的 `dt` 得到 `eeid`（即 `machineToken`，`P1gA…` 88 字符）；
+- 用标准 XXH64 派生 `machineType`（8hex + `91` + 8hex）和 `machineCode`（8hex + `00` + 8hex）；
+- 按 UID 缓存 12 小时。已用真实 helper 的 token/type/code 向量验证派生结果逐位一致。
+
+该路径不调用 `/Applications/Qoder.app`、不执行 `runtime-info`、不需要 Node/Qoder CLI。唯一网络依赖是 Alibaba UMID 收集端点；不可达时签到省略机器头。`QODER_RUNTIME_INFO` 仍可作为可选的外部 helper 覆盖。
 
 ## 8. 适配改动
 

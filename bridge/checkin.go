@@ -18,11 +18,12 @@ func (b *OpenAiBridge) Checkin(ctx context.Context) (auth.CheckinResult, error) 
 		return auth.CheckinResult{}, fmt.Errorf("qoder check-in: session: %w", err)
 	}
 
-	// The genuine desktop fingerprint is optional: with it the six machine
-	// headers are sent; without it (Linux/Docker, no runtime-info helper) none
-	// are, and the daily activity is still returned. What gets the activity
-	// filtered as an unofficial client is a full set of DERIVED headers.
-	risk := auth.ReadRiskIdentity(ctx)
+	// Pure-Go UMID ticket: accounts get their own stable virtual device, so
+	// the campaigns API receives a well-formed Cosy-MachineToken/Type/Code
+	// without any Qoder.app/Node helper. If the issuer is unreachable no
+	// machine headers are sent and the generic daily activity still works.
+	sess := b.currentSess()
+	risk := auth.ReadRiskIdentityForUID(ctx, sess.Identity.UID)
 
 	// The campaigns endpoint rejects the COSY securityOauthToken in both
 	// regions (CN: 401 TOKEN_INVALID; global: 401 TOKEN_EXPIRE) and only
@@ -35,7 +36,7 @@ func (b *OpenAiBridge) Checkin(ctx context.Context) (auth.CheckinResult, error) 
 		return auth.CheckinResult{}, fmt.Errorf("qoder check-in: bearer: %w", err)
 	}
 
-	result, err := auth.CheckinWithBearer(ctx, b.currentSess(), b.Region, bearer, risk)
+	result, err := auth.CheckinWithBearer(ctx, sess, b.Region, bearer, risk)
 	if err == nil {
 		return result, nil
 	}

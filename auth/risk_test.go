@@ -52,30 +52,6 @@ func TestReadRiskIdentityExecMissing(t *testing.T) {
 	}
 }
 
-func TestEmbeddedRuntimeInfoAsset(t *testing.T) {
-	data := embeddedRuntimeInfo()
-	if len(data) == 0 {
-		t.Skipf("no embedded helper for %s/%s", runtime.GOOS, runtime.GOARCH)
-	}
-	switch runtime.GOOS {
-	case "linux":
-		if len(data) < 4 || string(data[:4]) != "\x7fELF" {
-			t.Fatalf("embedded Linux helper is not ELF: % x", data[:4])
-		}
-	case "darwin":
-		if len(data) < 4 {
-			t.Fatal("embedded Darwin helper too short")
-		}
-	}
-	path, err := materializeEmbeddedRuntimeInfo()
-	if err != nil {
-		t.Fatalf("materializeEmbeddedRuntimeInfo: %v", err)
-	}
-	if info, err := os.Stat(path); err != nil || info.Size() != int64(len(data)) {
-		t.Fatalf("embedded helper not materialized correctly: %v, %v", info, err)
-	}
-}
-
 // QODER_RUNTIME_INFO override is honored by ReadRiskIdentity.
 func TestReadRiskIdentityOverride(t *testing.T) {
 	exe := writeRuntimeInfoScript(t, `{"machineToken":"T","machineType":"Y","machineCode":"C"}`)
