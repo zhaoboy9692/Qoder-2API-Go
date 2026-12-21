@@ -24,21 +24,55 @@ PAGE('token', {
     } catch(e){ this.toast(e.message,'err'); }  // 与 loadStats/loadKeys 一致：加载失败必须有提示
   },
 
-  /* ── Qoder 官方设备登录 ── */
+  /* ── Qoder 官方设备登录（支持多链接并行授权） ── */
+  qoderPendingCount(){
+    return (this.qoderLoginItems||[]).filter(it=>it.status==='pending').length;
+  },
+  qoderDoneCount(){
+    return (this.qoderLoginItems||[]).filter(it=>it.status==='authorized').length;
+  },
+  qoderHasInactive(){
+    return (this.qoderLoginItems||[]).some(it=>it.status!=='pending');
+  },
   async startQoderLogin(){
+    let count = parseInt(this.qoderLoginCount, 10);
+    if(!Number.isFinite(count) || count < 1) count = 1;
+    if(count > 10) count = 10;
+    this.qoderLoginCount = count;
+    const region = this.qoderLoginRegion || 'global';
     this.qoderLoginBusy = true;
-    this.qoderLoginStatus = '正在创建登录请求…';
     try{
-      const r = await this.api('/admin/api/accounts/login/start',{method:'POST',body:JSON.stringify({region:this.qoderLoginRegion||'global'})});
-      this.qoderLoginId = r.id || '';
-      this.qoderLoginUrl = r.auth_url || '';
-      this.qoderLoginStatus = '请复制链接到浏览器打开，或点击“直接打开”完成 Qoder 授权…';
+      const tasks = Array.from({length: count}, ()=>
+        this.api('/admin/api/accounts/login/start',{method:'POST',body:JSON.stringify({region})})
+      );
+      const settled = await Promise.allSettled(tasks);
+      let added = 0;
+      let firstErr = '';
+      for(const res of settled){
+        if(res.status === 'fulfilled' && res.value && res.value.id && res.value.auth_url){
+          const r = res.value;
+          this.qoderLoginItems.push({
+            id: r.id,
+            url: r.auth_url,
+            region: r.region || region,
+            status: 'pending',
+            statusText: '等待浏览器中完成 Qoder 授权…',
+            accountLabel: '',
+          });
+          added++;
+        } else if(res.status === 'rejected' && !firstErr){
+          firstErr = (res.reason && res.reason.message) || '无法开始登录';
+        }
+      }
+      if(added > 0){
+        this.toast(added > 1 ? `已生成 ${added} 条登录链接` : '登录链接已生成', 'ok');
+        this._scheduleQoderPoll();
+      }
+      if(firstErr){
+        this.toast(firstErr, 'err');
+      }
+    }finally{
       this.qoderLoginBusy = false;
-      this._scheduleQoderPoll();
-    }catch(e){
-      this.qoderLoginBusy = false;
-      this.qoderLoginStatus = e.message || '无法开始登录';
-      this.toast(this.qoderLoginStatus,'err');
     }
   },
   async _copyText(text){
@@ -62,9 +96,15 @@ PAGE('token', {
       return false;
     }
   },
-  async copyQoderLoginUrl(){
-    const ok = await this._copyText(this.qoderLoginUrl);
+  async copyQoderLoginUrl(url){
+    const ok = await this._copyText(url);
     this.toast(ok ? '登录链接已复制' : '复制失败，请手动选择链接复制', ok ? 'ok' : 'err');
+  },
+  async copyAllPendingQoderUrls(){
+    const urls = (this.qoderLoginItems||[]).filter(it=>it.status==='pending' && it.url).map(it=>it.url);
+    if(!urls.length){ this.toast('暂无待授权链接','err'); return; }
+    const ok = await this._copyText(urls.join('\n'));
+    this.toast(ok ? `已复制 ${urls.length} 条待授权链接` : '复制失败，请逐条复制', ok ? 'ok' : 'err');
   },
   async copyAccountToken(acc){
     try{
@@ -75,44 +115,73 @@ PAGE('token', {
       this.toast(e.message || '复制令牌失败','err');
     }
   },
-  openQoderLoginUrl(){
-    if(!this.qoderLoginUrl) return;
-    window.open(this.qoderLoginUrl, '_blank', 'noopener,noreferrer');
+  openQoderLoginUrl(url){
+    if(!url) return;
+    window.open(url, '_blank', 'noopener,noreferrer');
+  },
+  cancelQoderLoginItem(item){
+    if(!item) return;
+    if(item.status === 'pending' && item.id){
+      this.api('/admin/api/accounts/login/cancel',{method:'POST',body:JSON.stringify({id:item.id})}).catch(()=>{});
+    }
+    this.qoderLoginItems = (this.qoderLoginItems||[]).filter(it=>it.id !== item.id);
+    if(this.qoderPendingCount() === 0){
+      clearTimeout(this._qoderPollTimer);
+    }
+  },
+  clearInactiveQoderLogins(){
+    this.qoderLoginItems = (this.qoderLoginItems||[]).filter(it=>it.status==='pending');
   },
   _scheduleQoderPoll(){
     clearTimeout(this._qoderPollTimer);
+    if(!this.qoderLoginModal || this.qoderPendingCount() === 0) return;
     this._qoderPollTimer = setTimeout(()=>this.pollQoderLogin(), 1500);
   },
   async pollQoderLogin(){
-    if(!this.qoderLoginId || !this.qoderLoginModal) return;
-    const id = this.qoderLoginId;
-    try{
-      const r = await this.api('/admin/api/accounts/login/poll?id='+encodeURIComponent(id));
-      if(r.status === 'authorized'){
-        clearTimeout(this._qoderPollTimer);
-        this.qoderLoginStatus = '授权成功，账号已添加';
-        this.qoderLoginId = '';
-        this.qoderLoginUrl = '';
-        this.toast('Qoder 账号已添加','ok');
-        this.qoderLoginModal = false;
-        this.loadAccounts();
-        return;
+    if(!this.qoderLoginModal) return;
+    const pending = (this.qoderLoginItems||[]).filter(it=>it.status==='pending' && it.id);
+    if(!pending.length) return;
+    let anyAuthorized = false;
+    await Promise.all(pending.map(async (item)=>{
+      try{
+        const r = await this.api('/admin/api/accounts/login/poll?id='+encodeURIComponent(item.id));
+        if(item.status !== 'pending') return;
+        if(r.status === 'authorized'){
+          item.status = 'authorized';
+          const acc = r.account || {};
+          item.accountLabel = acc.nick_name || acc.user_name || acc.email || acc.id || '';
+          item.statusText = item.accountLabel ? `授权成功，已添加：${item.accountLabel}` : '授权成功，账号已添加';
+          anyAuthorized = true;
+          this.toast(item.accountLabel ? `Qoder 账号已添加：${item.accountLabel}` : 'Qoder 账号已添加','ok');
+          return;
+        }
+        if(r.status === 'expired'){
+          item.status = 'expired';
+          item.statusText = '登录已过期，请重新生成链接';
+          return;
+        }
+        item.statusText = '等待浏览器中完成 Qoder 授权…';
+      }catch(e){
+        if(item.status === 'pending'){
+          item.statusText = '查询登录状态失败，稍后重试…';
+        }
       }
-      if(r.status === 'expired'){ this.qoderLoginStatus = '登录已过期，请重新开始'; return; }
-      this.qoderLoginStatus = '等待浏览器中完成 Qoder 授权…';
-      this._scheduleQoderPoll();
-    }catch(e){
-      this.qoderLoginStatus = '查询登录状态失败，稍后重试…';
+    }));
+    if(anyAuthorized){
+      this.loadAccounts();
+    }
+    if(this.qoderLoginModal && this.qoderPendingCount() > 0){
       this._scheduleQoderPoll();
     }
   },
   closeQoderLogin(){
-    const id = this.qoderLoginId;
     clearTimeout(this._qoderPollTimer);
-    if(id){ this.api('/admin/api/accounts/login/cancel',{method:'POST',body:JSON.stringify({id})}).catch(()=>{}); }
-    this.qoderLoginId = '';
-    this.qoderLoginUrl = '';
-    this.qoderLoginStatus = '';
+    const pending = (this.qoderLoginItems||[]).filter(it=>it.status==='pending' && it.id);
+    for(const item of pending){
+      this.api('/admin/api/accounts/login/cancel',{method:'POST',body:JSON.stringify({id:item.id})}).catch(()=>{});
+    }
+    this.qoderLoginItems = [];
+    this.qoderLoginBusy = false;
     this.qoderLoginModal = false;
   },
 
