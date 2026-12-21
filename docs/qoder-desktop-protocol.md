@@ -272,7 +272,7 @@ POST /algo/api/v2/service/pro/sse/agent_chat_generation
 | 登录与 token | PAT → `/api/v1/jobToken/exchange`；device token 直接使用 | 设备访问 `dt-…`、device poll 与之前相同 |
 
 实测：
-- 使用 desktop 的 `dt-…` 时，app 端点接受旧式 COSY 身份与 app 头（`api.qoder.sh` + `X-Qoder-Region: 2`）；当前实现还会优先调用 helper 生成与 app 相同的 runtime 字段，helper 失败才使用旧式身份。
+- 使用 desktop 的 `dt-…` 时，app 端点接受旧式 COSY 身份与 app 头（`api.qoder.sh` + `X-Qoder-Region: 2`）；当前实现还会用 Go 生成与 app 相同的 runtime 字段，生成失败才使用旧式身份。
 - 使用 PAT 换出的 `jt-…` 时，app 端点拒绝旧式 COSY 身份（`HTTP 401 403 Signature invalid`）；需要先用 `generate_runtime_auth_fields` 对 `jt-…` 生成 `encrypt_user_info`/`key`。代理现在用 Go 原生实现复现该算法（`auth/app_runtime.go`），在 PAT bootstrap/refresh 时生成这组字段，再走 app 传输；不需要 Node、Qoder.app 或外部 WASM 文件。
 - 图片输入已用 `image_url`（data URL）在 PAT app 传输上实测，返回正常；模型需要支持视觉。普通文件没有通用 OpenAI `file` 附件字段，需把文件内容放入文本消息（图片作为 `image_url`）。
 
